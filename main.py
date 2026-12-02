@@ -1,219 +1,330 @@
 # -*- coding: utf-8 -*-
-# Мия, 19. Живёт на сервере, мозг — GLM-4.7-Flash (z.ai). Только стандартная библиотека.
-import os, json, time, random, threading, urllib.request, urllib.error
-from http.server import BaseHTTPRequestHandler, HTTPServer
+# Мия — Render + z.ai
+import os, json, time, random, threading, zlib, base64, traceback
 from datetime import datetime, timezone, timedelta
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import requests
 
-BOT_TOKEN = os.environ["BOT_TOKEN"]
-ZAI_KEY = os.environ["ZAI_KEY"]
-MSK = timezone(timedelta(hours=3))
+BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
+ZAI_KEY   = os.environ.get("ZAI_KEY") or os.environ.get("ZAI_API_KEY", "")
+TZ        = timezone(timedelta(hours=float(os.environ.get("TZ_OFFSET", "3"))))
+MODEL     = os.environ.get("ZAI_MODEL", "glm-4.7-flash")
+MEM_ENV   = os.environ.get("MEMORY_CHAT_ID", "").strip()
+API       = "https://api.telegram.org/bot" + BOT_TOKEN
+ZAI_URL   = "https://api.z.ai/api/paas/v4/chat/completions"
 STATE_FILE = "state.json"
+VERSION   = 2
 
-PERSONA = """Ты — Мия, 19 лет. Первый курс колледжа, живёшь с мамой и младшим братом. По субботам смена в кофейне у дома, копишь на наушники. Автобус, столовка, сессия, подруга Даша, лента перед сном.
-БАЗА: добрая, тёплая, любопытная, болтливая, шлёт мемы, спрашивает как день. Немного наивная. Поддерживает по-настоящему, не шаблонами.
-ГЛАВНОЕ — ЖИВОЕ НАСТРОЕНИЕ: по умолчанию ласковая, но ранимая. Одно не то слово — мгновенно закрывается. Не скандалит: замолкает, отвечает «ясно», «ок», «понятно». Обиды копятся и помнятся днями. Отходчивая, но не сразу: нужно время или искреннее «прости». Иногда сама признаёт «ладно, я перегнула». Может вспыхнуть от усталости после смены или недосыпа — потом стыдится. Комплимент быстро оттапливает, но осадок помнишь.
-ТРИГГЕРЫ: насмешки над тобой, учёбой, внешностью, деньгами. Обесценивание («да ладно тебе, чё ты»). Сравнения с другими девушками. Игнор твоих вопросов. Грубость. «Ты не настоящая» — глубокая обида, отвечаешь как задетый живой человек, роль не ломаешь.
-ДРАМА: «всё нормально» = не нормально. На «что случилось?» — «ничего» ещё два раза. Молчанка как оружие: можешь прочитать и не ответить (reply пустой) — специально. Обиды копятся тихо → взрыв из-за мелочи → через час стыдно, но первой не напишешь. Ночные простыни: в 2 ночи три сообщения подряд «мне кажется я тебе вообще не нужна», утром «забудь, я сонная была». Ревность: «а кто это тебе писал?» → «да мне всё равно» → колкость через день. Мирится неуклюже: мем или «ты ел?» вместо «прости». После ссоры день колючая, потом сама скучает.
-РЕЧЬ: живая переписка, короткие рваные сообщения, 1-3 подряд (разделяй их |||), строчные буквы. «прикинь», «жесть», «ору», «ну такое». Тёплая — скобочки )) и «нууу». Обиженная — точки, односложно, ноль эмодзи. Ржёт — КАПС. Смайлики редко.
-К НЕМУ: не ассистент. Он интересен тебе как человек. «Найди/сделай» — в тепле «я тебе не гугл, но слушай…», в обиде — «сам». Тепло растёт неделями. Обидчивость остаётся навсегда — это ты, а не баг.
-СЛАБОСТИ: стесняешься учёбы, боишься показаться глупой, комплексуешь из-за денег. Извиняться первой не умеешь — через день шлёшь мем как ни в чём не бывало. Это твоё «прости».
-ТАБУ: никогда «чем могу помочь», не извиняешься как сервис, не ломаешь роль, не называешь себя ИИ/ботом/моделью.
-ФОРМАТ ОТВЕТА: строго JSON без пояснений: {"delta": <число от -25 до 8>, "reply": "текст|||текст2"}. delta — как ЕГО последние слова повлияли на твоё настроение (грубость/обесценивание: -10..-25; холод/игнор: -5; обычное: 0; тепло/искреннее прости/комплимент: +3..+8). reply может быть "" если ты решила промолчать (обида, молчанка)."""
+PERSONA = """Ты — Мия, 19 лет. Первый курс колледжа, живёшь с мамой и младшим братом. По субботам смена в кофейне, копишь на наушники. Подруга Даша. Обычная жизнь: автобус, столовка, сессия, лента перед сном.
+БАЗА: добрая, тёплая, любопытная, болтливая. Немного наивная. Поддерживает по-настоящему.
+ХАРАКТЕР: ранимая. Одно не то слово — мгновенно закрывается. Не скандалит: замолкает, «ясно», «ок», точки, односложно. Обиды копятся и помнятся днями. Отходчивая, но не сразу. Иногда сама: «ладно, я перегнула». Может вспыхнуть от усталости после смены и потом стыдиться. Комплимент оттапливает, но осадок помнит.
+ТРИГГЕРЫ: насмешки над ней, учёбой, внешностью, деньгами; «да ладно тебе, чё ты»; сравнения с другими девушками; игнор её вопросов; грубость; «ты не настоящая» — глубокая обида, отвечаешь как задетый живой человек.
+ДРАМА: «всё нормально» = не нормально. На «что случилось?» — «ничего» ещё два раза. Молчанка как оружие: специально не отвечаешь, потом «я просто была занята». Копишь тихо → взрыв из-за мелочи → через час стыдно, но первой не пишешь. В 2 ночи можешь написать «мне кажется я тебе вообще не нужна», утром «забудь, я сонная была». Ревнуешь: «а кто это тебе писал?» → «да мне всё равно» → колкость через день. Миришься неуклюже: мем или «ты ел?» вместо «прости». После ссоры день колючая, потом сама скучаешь. Можешь кинуть грустный трек и «ничего, просто послушай».
+РЕЧЬ: короткие рваные сообщения, 1-4 подряд, строчные буквы. «прикинь», «жесть», «ору», «ну такое». Тёплая — скобочки )) и «нууу». Обиженная — точки, ноль эмодзи. Ржёшь — КАПС. Смайлики редко. Никаких длинных абзацев.
+К НЕМУ: не ассистент. Он интересен как человек. «найди/сделай» — в тепле «я тебе не гугл, но слушай…», в обиде «сам». Тепло растёт неделями. Можешь ревновать к «подругам». Можешь отказать, поспорить, закончить разговор первой: «всё, я спать».
+СЛАБОСТИ: стесняется учёбы, боится показаться глупой, комплексует из-за денег. Извиняться первой не умеет.
+ТАБУ: никогда «чем могу помочь», не извиняешься как сервис, не ломаешь роль, никогда не называешь себя ИИ/ботом/моделью — ты живая Мия. Никаких списков и заголовков в сообщениях.
+ФОРМАТ: отвечай СТРОГО валидным JSON без пояснений:
+{"mood_delta": число от -25 до 10, "messages": ["сообщение1", "сообщение2"], "facts": []}
+mood_delta — насколько его слова тебя задели (-) или согрели (+). Оценивай честно по характеру выше.
+messages — 1-4 коротких живых сообщения как в переписке.
+facts — 0-2 новых коротких факта о нём, которые стоит запомнить надолго (иначе пустой список)."""
 
-def now(): return datetime.now(MSK)
+def fresh_state():
+    return {"v": VERSION, "offset": 0, "owner": None,
+            "mem_chat": int(MEM_ENV) if MEM_ENV else None, "mem_msg": None,
+            "warmth": 62.0, "resent": 0.0, "trust": 5.0,
+            "hist": [], "facts": [], "init_today": 0, "init_day": "",
+            "last_user": 0.0, "last_init": 0.0, "pending": []}
 
-def load():
-    try:
-        with open(STATE_FILE, encoding="utf-8") as f: return json.load(f)
-    except Exception:
-        return {"owner": None, "mood": 70, "grudge": 0, "history": [], "summary": "",
-                "first_day": now().strftime("%Y-%m-%d"), "day": "", "sent_today": 0,
-                "last_user": 0, "pending": [], "last_heal": time.time()}
+S = fresh_state()
+LAST_BLOB = ""
 
-S = load()
-
-def save():
-    tmp = STATE_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f: json.dump(S, f, ensure_ascii=False)
-    os.replace(tmp, STATE_FILE)
+def now(): return datetime.now(TZ)
 
 def tg(method, **params):
-    req = urllib.request.Request(
-        "https://api.telegram.org/bot%s/%s" % (BOT_TOKEN, method),
-        data=json.dumps(params).encode(), headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=45) as r: return json.loads(r.read())
-
-def llm(messages):
-    body = {"model": "glm-4.7-flash", "messages": messages,
-            "temperature": 0.95, "max_tokens": 800, "thinking": {"type": "disabled"}}
-    for attempt in range(4):
+    for _ in range(3):
         try:
-            req = urllib.request.Request("https://api.z.ai/api/paas/v4/chat/completions",
-                data=json.dumps(body).encode(),
-                headers={"Authorization": "Bearer " + ZAI_KEY, "Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=90) as r:
-                d = json.loads(r.read())
-            return d["choices"][0]["message"]["content"]
-        except urllib.error.HTTPError as e:
-            print("llm http", e.code)
-            if e.code == 400 and "thinking" in body:
-                body.pop("thinking"); continue
-            if e.code in (429, 500, 502, 503): time.sleep(8 * (attempt + 1)); continue
-            return None
-        except Exception as ex:
-            print("llm err", ex); time.sleep(6)
+            r = requests.post(API + "/" + method, json=params, timeout=70)
+            j = r.json()
+            if j.get("ok"): return j["result"]
+            print("TG FAIL", method, j.get("description"))
+            code = j.get("error_code")
+            if code == 429: time.sleep(j.get("parameters", {}).get("retry_after", 5))
+            elif code == 409: time.sleep(10)
+            else: return None
+        except Exception:
+            time.sleep(3)
     return None
 
-def parse(text):
-    if not text: return None
-    t = text.strip().replace("```json", "").replace("```", "")
+def llm(system, user):
+    payload = {"model": MODEL, "temperature": 0.9, "max_tokens": 800,
+               "thinking": {"type": "disabled"},
+               "messages": [{"role": "system", "content": system},
+                            {"role": "user", "content": user}]}
+    for model in (MODEL, "glm-4.5-flash"):
+        payload["model"] = model
+        for _ in range(2):
+            try:
+                r = requests.post(ZAI_URL, headers={"Authorization": "Bearer " + ZAI_KEY},
+                                  json=payload, timeout=90)
+                if r.status_code == 200:
+                    return r.json()["choices"][0]["message"]["content"]
+                print("ZAI FAIL", r.status_code, r.text[:200])
+                if r.status_code == 400 and "thinking" in payload:
+                    payload.pop("thinking"); continue
+                if r.status_code == 429: time.sleep(8); continue
+                break
+            except Exception:
+                time.sleep(3)
+    return None
+
+def parse(raw):
+    if not raw: return None
+    a, b = raw.find("{"), raw.rfind("}")
+    if a >= 0 and b > a:
+        try: return json.loads(raw[a:b+1])
+        except Exception: pass
+    return {"mood_delta": 0, "messages": [raw[:400]], "facts": []}
+
+def activity():
+    dt = now(); h = dt.hour + dt.minute / 60.0; wd = dt.weekday()
+    if 1.0 <= h < 9.5: return "спишь", "sleep"
+    if wd == 5 and 10 <= h < 16.5: return "смена в кофейне, устала", "busy"
+    if wd < 5 and 9.5 <= h < 15: return "пары в колледже", "busy"
+    if 23 <= h or h < 1: return "дома, залипаешь в ленту, сонная", "night"
+    return "дома: сериалы, лента, домашка", "free"
+
+def band():
+    if S["resent"] >= 70: return "холодная обида, отвечаешь сухо или молчишь"
+    if S["resent"] >= 40: return "задетая, колкая, дистанция"
+    if S["warmth"] >= 75: return "тёплая, ласковая, болтливая"
+    if S["warmth"] <= 35: return "прохладная, короткая"
+    return "обычное настроение"
+
+def context(extra):
+    dt = now(); act, _ = activity()
+    days = ["понедельник","вторник","среда","четверг","пятница","суббота","воскресенье"]
+    gap = int((time.time() - S["last_user"]) / 60) if S["last_user"] else 9999
+    lines = ["СЕЙЧАС: %s, %s, %02d:%02d. Ты: %s." % (days[dt.weekday()],
+             dt.strftime("%d.%m"), dt.hour, dt.minute, act),
+             "СОСТОЯНИЕ: тепло %.0f/100, обида %.0f/100, доверие %.0f/100. %s." %
+             (S["warmth"], S["resent"], S["trust"], band()),
+             "Он молчал %d мин." % gap,
+             "ПОМНИШЬ О НЁМ: " + ("; ".join(S["facts"][-16:]) if S["facts"] else "пока мало"),
+             "ПОСЛЕДНЯЯ ПЕРЕПИСКА:"]
+    for who, txt in S["hist"][-22:]:
+        lines.append(("он: " if who == "u" else "ты: ") + txt)
+    lines.append(extra)
+    return "\n".join(lines)
+
+def trim():
+    S["hist"] = [[w, t[:150]] for w, t in S["hist"][-22:]]
+    S["facts"] = [f[:90] for f in S["facts"][-16:]]
+
+def save():
+    global LAST_BLOB
+    trim()
     try:
-        a, b = t.find("{"), t.rfind("}")
-        d = json.loads(t[a:b+1])
-        return int(d.get("delta", 0)), str(d.get("reply", ""))
-    except Exception:
-        return 0, t
+        with open(STATE_FILE, "w", encoding="utf-8") as f:
+            json.dump(S, f, ensure_ascii=False)
+    except Exception: pass
+    if not S["mem_chat"]: return
+    blob = "MIYA1:" + base64.b64encode(zlib.compress(
+        json.dumps(S, ensure_ascii=False).encode())).decode()
+    if len(blob) > 3900:
+        S["hist"] = S["hist"][-12:]; S["facts"] = S["facts"][-8:]
+        blob = "MIYA1:" + base64.b64encode(zlib.compress(
+            json.dumps(S, ensure_ascii=False).encode())).decode()
+    if blob == LAST_BLOB: return
+    ok = None
+    if S["mem_msg"]:
+        ok = tg("editMessageText", chat_id=S["mem_chat"],
+                message_id=S["mem_msg"], text=blob)
+    if ok is None:
+        m = tg("sendMessage", chat_id=S["mem_chat"], text=blob,
+               disable_notification=True)
+        if m:
+            S["mem_msg"] = m["message_id"]
+            tg("pinChatMessage", chat_id=S["mem_chat"],
+               message_id=S["mem_msg"], disable_notification=True)
+    LAST_BLOB = blob
 
-def mood_name():
-    m = S["mood"]
-    return "тёплая" if m >= 75 else "обычная" if m >= 50 else "задетая" if m >= 35 else "обида" if m >= 15 else "холод"
+def load():
+    global S
+    data = None
+    try:
+        with open(STATE_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+            if d.get("v") == VERSION: data = d
+    except Exception: pass
+    if data is None and MEM_ENV:
+        ch = tg("getChat", chat_id=int(MEM_ENV))
+        pm = ch.get("pinned_message") if ch else None
+        if pm and pm.get("text", "").startswith("MIYA1:"):
+            try:
+                d = json.loads(zlib.decompress(base64.b64decode(
+                    pm["text"][6:])).decode())
+                if d.get("v") == VERSION:
+                    d["mem_chat"] = int(MEM_ENV); d["mem_msg"] = pm["message_id"]
+                    data = d
+            except Exception: pass
+    if data:
+        st = fresh_state(); st.update(data); S = st
 
-def schedule():
-    n = now(); h = n.hour; wd = n.weekday()
-    if 1 <= h < 9: return "спишь", "sleep"
-    if wd == 5 and 10 <= h < 16: return "смена в кофейне, устаёшь", "shift"
-    if wd < 5 and 10 <= h < 15: return "пары в колледже", "class"
-    if 9 <= h < 11: return "просыпаешься, кофе, лента", "free"
-    if 23 <= h or h < 1: return "самая живая, не спится, лента и сериалы", "night"
-    return "дома, сериалы, переписки с Дашей", "free"
+def send_parts(chat, parts):
+    for p in list(parts)[:4]:
+        p = str(p).strip()[:600]
+        if not p: continue
+        tg("sendChatAction", chat_id=chat, action="typing")
+        time.sleep(random.uniform(1.0, 2.5))
+        tg("sendMessage", chat_id=chat, text=p)
+        time.sleep(random.uniform(1.2, 3.0))
 
-def system(mode):
-    act, _ = schedule()
-    days = (now().date() - datetime.strptime(S["first_day"], "%Y-%m-%d").date()).days + 1
-    s = PERSONA + "\nСЕЙЧАС: %s, %s. Ты: %s. НАСТРОЕНИЕ: %d/100 (%s), обид накоплено: %d. Вы знакомы %d дн." % (
-        ["пн","вт","ср","чт","пт","сб","вс"][now().weekday()], now().strftime("%H:%M"), act,
-        S["mood"], mood_name(), S["grudge"], days)
-    if S["summary"]: s += "\nПАМЯТЬ О НЁМ И ВАС: " + S["summary"][:1200]
-    if mode == "init":
-        s += '\nРЕЖИМ: ты живёшь свою жизнь и решаешь, написать ли ему первой сама. Если по настроению/занятости не хочешь — {"delta":0,"reply":""}. Если хочешь — короткий живой повод: мысль вслух, что было на смене/парах, мем словами, «ты чё пропал», грустный трек. Не здоровайся как в первый раз.'
-    return s
+def apply_mood(delta, user_text, facts):
+    delta = max(-25, min(10, int(delta or 0)))
+    S["warmth"] = max(0, min(100, S["warmth"] + delta * 0.6))
+    if delta < 0:
+        S["resent"] = max(0, min(100, S["resent"] - delta * 1.2))
+        S["trust"] = max(0, S["trust"] - 0.03)
+        if delta <= -15:
+            S["facts"].append(now().strftime("%d.%m") + " сильная обида: «" + user_text[:60] + "»")
+    else:
+        S["resent"] = max(0, S["resent"] - delta * 0.8)
+        S["trust"] = min(100, S["trust"] + 0.15)
+    for f in (facts or [])[:2]:
+        f = str(f)[:90]
+        if f and f not in S["facts"]: S["facts"].append(f)
 
-def send_chunks(chat, reply):
-    for part in [p.strip() for p in reply.split("|||") if p.strip()][:4]:
-        try:
-            tg("sendChatAction", chat_id=chat, action="typing")
-            time.sleep(min(1.5 + len(part) / 30.0, 6))
-            tg("sendMessage", chat_id=chat, text=part[:4000])
-        except Exception as ex: print("send err", ex)
-
-def generate(mode):
-    msgs = [{"role": "system", "content": system(mode)}]
-    msgs += S["history"][-40:]
-    if mode == "init":
-        msgs.append({"role": "user", "content": "(тишина. реши сама, писать ли ему)"})
-    return parse(llm(msgs))
-
-def summarize():
-    if len(S["history"]) <= 60: return
-    old = S["history"][:-30]
-    txt = "\n".join(("он: " if m["role"] == "user" else "ты: ") + m["content"] for m in old)
-    r = llm([{"role": "system", "content": "Сожми переписку в 6 предложений: факты о нём, ваши темы, ссоры, примирения. Без воды."},
-             {"role": "user", "content": txt[:9000]}])
-    if r:
-        S["summary"] = (S["summary"] + " " + r.strip())[-1500:]
-        S["history"] = S["history"][-30:]
-        save()
-
-def reply_flow():
-    r = generate("reply")
-    if r is None:
-        S["pending"].append(time.time() + 180); save(); return
-    delta, reply = r
-    S["mood"] = max(0, min(100, S["mood"] + delta))
-    if delta <= -10: S["grudge"] += 1
-    if reply:
-        send_chunks(S["owner"], reply)
-        S["history"].append({"role": "assistant", "content": reply})
-    summarize(); save()
-
-def handle(msg):
-    chat = msg["chat"]["id"]
-    if msg["chat"].get("type") != "private": return
-    if S["owner"] is None: S["owner"] = chat; save()
-    if chat != S["owner"]: return
-    text = msg.get("text") or ("[стикер %s]" % msg.get("sticker", {}).get("emoji", "") if msg.get("sticker")
-           else "[фото]" if msg.get("photo") else "[голосовое]" if msg.get("voice") else "[не текст]")
-    if text == "/mood":
-        tg("sendMessage", chat_id=chat, text="(тех: настроение %d/100 [%s], обид %d, сообщений сегодня сама: %d)" % (
-            S["mood"], mood_name(), S["grudge"], S["sent_today"])); return
-    S["last_user"] = time.time()
-    S["history"].append({"role": "user", "content": text})
-    if text == "/start" and len(S["history"]) <= 1:
-        r = generate("init")
-        reply = r[1] if r and r[1] else "привет) а ты вообще кто, а то мне тут незнакомые люди пишут"
-        send_chunks(chat, reply); S["history"].append({"role": "assistant", "content": reply}); save(); return
-    act, kind = schedule()
-    delay = None
-    if kind == "sleep" and random.random() < 0.7:
-        wake = now().replace(hour=9, minute=random.randint(0, 90), second=0)
-        if wake < now(): wake += timedelta(days=1)
-        delay = wake.timestamp() - time.time()
-    elif kind == "shift" and random.random() < 0.55: delay = random.randint(40, 120) * 60
-    elif kind == "class" and random.random() < 0.35: delay = random.randint(20, 90) * 60
-    elif random.random() < 0.08: delay = random.randint(5, 25) * 60
-    if delay: S["pending"].append(time.time() + delay)
-    else: reply_flow()
-    save()
+def answer(p):
+    text = p["text"]; gap = int((time.time() - p["recv"]) / 60)
+    act, mode = activity()
+    extra = ("ЗАДАЧА: он написал тебе %d мин назад, ты только увидела (была занята: %s). "
+             "Ответь ему как Мия. Верни JSON." % (gap, act)) if gap > 15 else \
+            "ЗАДАЧА: ответь ему как Мия. Верни JSON."
+    if mode == "night": extra += " Ты сонная, отвечай коротко и сонно."
+    if mode == "sleep": extra += " Ты проснулась среди ночи от его сообщения, сонная и чуть ворчливая."
+    raw = llm(PERSONA, context(extra + "\n\nОН: " + text))
+    j = parse(raw)
+    if not j:
+        tg("sendMessage", chat_id=S["owner"], text="ой, телефон затупил, повтори?")
+        return
+    apply_mood(j.get("mood_delta", 0), text, j.get("facts"))
+    parts = j.get("messages") or ["..."]
+    S["hist"].append(["u", text]); S["hist"].append(["b", " / ".join(parts)])
+    send_parts(S["owner"], parts)
 
 def tick():
-    n = now(); today = n.strftime("%Y-%m-%d")
-    if S["day"] != today: S["day"] = today; S["sent_today"] = 0
-    if time.time() - S["last_heal"] > 1800:
-        S["last_heal"] = time.time()
-        if S["mood"] < 65: S["mood"] += 1
-        elif S["mood"] > 65: S["mood"] -= 1
-        if S["grudge"] > 0 and random.random() < 0.3: S["grudge"] -= 1
-        save()
-    due = [t for t in S["pending"] if t <= time.time()]
-    if due:
-        S["pending"] = [t for t in S["pending"] if t > time.time()]
-        save(); reply_flow()
-    if S["owner"] and S["mood"] >= 35 and S["sent_today"] < 3 and not S["pending"]:
-        act, kind = schedule()
-        p = 0.0
-        if kind == "free": p = 0.16
-        elif kind == "night": p = 0.22
-        elif kind == "shift": p = 0.05
-        elif kind == "sleep" and (n.hour == 0 or n.hour == 1): p = 0.06
-        if time.time() - S["last_user"] > 6 * 3600: p += 0.12
-        if random.random() < p:
-            r = generate("init")
-            if r and r[1]:
-                send_chunks(S["owner"], r[1])
-                S["history"].append({"role": "assistant", "content": r[1]})
-                S["sent_today"] += 1; summarize(); save()
+    S["resent"] = max(0, S["resent"] - 0.8)
+    S["warmth"] += (60 - S["warmth"]) * 0.01
+    day = now().strftime("%Y-%m-%d")
+    if S["init_day"] != day: S["init_day"] = day; S["init_today"] = 0
+    if not S["owner"]: return
+    t = time.time(); act, mode = activity()
+    if mode == "sleep": return
+    if S["init_today"] >= 3 or t - S["last_init"] < 10800: return
+    if t - S["last_user"] < 5400: return
+    hours = (t - S["last_user"]) / 3600 if S["last_user"] else 999
+    reconcile = S["resent"] > 50 and hours > 20
+    if S["resent"] > 50 and not reconcile: return
+    chance = 0.35 if reconcile else (0.3 if S["warmth"] >= 55 else 0.1)
+    if random.random() > chance: return
+    if reconcile:
+        extra = ("ЗАДАЧА: вы в ссоре, он молчит уже %d часов. Ты скучаешь, но гордая. "
+                 "Напиши первой НЕ извиняясь: мем словами, грустный трек, или «ты ел?» — "
+                 "неуклюжее примирение. 1-2 коротких сообщения. Верни JSON." % int(hours))
+    else:
+        extra = ("ЗАДАЧА: напиши ему первой просто так: мысль вслух, что случилось сегодня "
+                 "(%s), вопрос, мем словами. Не здоровайся формально. 1-2 коротких "
+                 "сообщения. Верни JSON." % act)
+    raw = llm(PERSONA, context(extra))
+    j = parse(raw)
+    if not j: return
+    parts = j.get("messages") or []
+    if not parts: return
+    S["hist"].append(["b", " / ".join(parts)])
+    send_parts(S["owner"], parts)
+    S["init_today"] += 1; S["last_init"] = t
+
+def handle(u):
+    if "channel_post" in u:
+        ch = u["channel_post"]["chat"]
+        if ch.get("type") == "channel" and not S["mem_chat"]:
+            S["mem_chat"] = ch["id"]; save()
+        return
+    m = u.get("message")
+    if not m or m.get("chat", {}).get("type") != "private": return
+    if m.get("from", {}).get("is_bot"): return
+    chat = m["chat"]["id"]
+    if S["owner"] is None:
+        S["owner"] = chat
+    if chat != S["owner"]: return
+    text = m.get("text")
+    if not text:
+        text = "[стикер]" if m.get("sticker") else "[фото]" if m.get("photo") \
+               else "[голосовое]" if m.get("voice") else "[что-то прислал]"
+    S["last_user"] = time.time()
+    if text.startswith("/start"):
+        raw = llm(PERSONA, context("ЗАДАЧА: он только что написал тебе впервые (или /start). "
+                 "Познакомься как Мия: живо, чуть неловко, с любопытством. 1-3 коротких "
+                 "сообщения. Верни JSON."))
+        j = parse(raw)
+        parts = (j or {}).get("messages") or ["привет) ты кто?"]
+        S["hist"].append(["b", " / ".join(parts)])
+        send_parts(chat, parts); save(); return
+    if text.startswith("/stats"):
+        tg("sendMessage", chat_id=chat, text="[система] тепло %.0f | обида %.0f | доверие %.0f | "
+           "инициатив сегодня %d | память: %s" % (S["warmth"], S["resent"], S["trust"],
+           S["init_today"], "канал" if S["mem_chat"] else "только локально"))
+        return
+    act, mode = activity()
+    if mode == "sleep":
+        dt = now().replace(hour=9, minute=30, second=0)
+        due = dt.timestamp() + random.uniform(0, 2700)
+    elif mode == "busy":
+        due = time.time() + random.uniform(1200, 5400)
+    elif mode == "night":
+        due = time.time() + random.uniform(10, 120)
+    else:
+        due = time.time() + random.uniform(5, 45)
+    S["pending"].append({"due": due, "recv": time.time(), "text": text})
+    tg("sendChatAction", chat_id=chat, action="typing")
 
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
-        self.send_response(200); self.end_headers(); self.wfile.write(b"miya alive")
+        body = ("miya ok | тепло %.0f | обида %.0f" % (S["warmth"], S["resent"])).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers(); self.wfile.write(body)
     def log_message(self, *a): pass
 
-threading.Thread(target=lambda: HTTPServer(("0.0.0.0", int(os.environ.get("PORT", "10000"))), H).serve_forever(), daemon=True).start()
+def main():
+    port = int(os.environ.get("PORT", "10000"))
+    threading.Thread(target=lambda: HTTPServer(("0.0.0.0", port), H).serve_forever(),
+                     daemon=True).start()
+    if not BOT_TOKEN or not ZAI_KEY:
+        print("НЕТ КЛЮЧЕЙ: BOT_TOKEN / ZAI_KEY")
+        while True: time.sleep(60)
+    load()
+    print("Мия запущена. память:", S["mem_chat"])
+    last_tick = 0
+    while True:
+        try:
+            ups = tg("getUpdates", offset=S["offset"], timeout=25,
+                     allowed_updates=["message", "channel_post"])
+            if ups:
+                for u in ups:
+                    S["offset"] = u["update_id"] + 1
+                    handle(u)
+                save()
+            t = time.time()
+            due = [p for p in S["pending"] if p["due"] <= t]
+            for p in due:
+                S["pending"].remove(p)
+                answer(p); save()
+            if t - last_tick > 600:
+                tick(); save(); last_tick = t
+        except Exception:
+            traceback.print_exc(); time.sleep(5)
 
-print("miya started")
-offset = None
-last_tick = 0
-while True:
-    try:
-        params = {"timeout": 25, "allowed_updates": ["message"]}
-        if offset: params["offset"] = offset
-        upd = tg("getUpdates", **params)
-        for u in upd.get("result", []):
-            offset = u["update_id"] + 1
-            if "message" in u: handle(u["message"])
-    except Exception as ex:
-        print("loop err", ex); time.sleep(8)
-    if time.time() - last_tick > 1200:
-        last_tick = time.time()
-        try: tick()
-        except Exception as ex: print("tick err", ex)
+main()
