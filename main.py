@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-# Мия — Render + z.ai
-import os, json, time, random, threading, zlib, base64, traceback
+# Мия v3 — Render + z.ai + мониторинг ленты
+import os, json, time, random, re, html, threading, zlib, base64, traceback
 from datetime import datetime, timezone, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import requests
@@ -13,7 +13,7 @@ MEM_ENV   = os.environ.get("MEMORY_CHAT_ID", "").strip()
 API       = "https://api.telegram.org/bot" + BOT_TOKEN
 ZAI_URL   = "https://api.z.ai/api/paas/v4/chat/completions"
 STATE_FILE = "state.json"
-VERSION   = 2
+UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
 
 PERSONA = """Ты — Мия, 19 лет. Первый курс колледжа, живёшь с мамой и младшим братом. По субботам смена в кофейне, копишь на наушники. Подруга Даша. Обычная жизнь: автобус, столовка, сессия, лента перед сном.
 БАЗА: добрая, тёплая, любопытная, болтливая. Немного наивная. Поддерживает по-настоящему.
@@ -31,11 +31,13 @@ messages — 1-4 коротких живых сообщения как в пер
 facts — 0-2 новых коротких факта о нём, которые стоит запомнить надолго (иначе пустой список)."""
 
 def fresh_state():
-    return {"v": VERSION, "offset": 0, "owner": None,
+    return {"offset": 0, "owner": None,
             "mem_chat": int(MEM_ENV) if MEM_ENV else None, "mem_msg": None,
             "warmth": 62.0, "resent": 0.0, "trust": 5.0,
             "hist": [], "facts": [], "init_today": 0, "init_day": "",
-            "last_user": 0.0, "last_init": 0.0, "pending": []}
+            "last_user": 0.0, "last_init": 0.0, "pending": [],
+            "sources": ["https://lenta.ru/rss/news", "https://nplus1.ru/rss"],
+            "seen": [], "feed_notes": [], "last_feed": 0.0, "feed_shared": 0}
 
 S = fresh_state()
 LAST_BLOB = ""
@@ -111,8 +113,11 @@ def context(extra):
              "СОСТОЯНИЕ: тепло %.0f/100, обида %.0f/100, доверие %.0f/100. %s." %
              (S["warmth"], S["resent"], S["trust"], band()),
              "Он молчал %d мин." % gap,
-             "ПОМНИШЬ О НЁМ: " + ("; ".join(S["facts"][-16:]) if S["facts"] else "пока мало"),
-             "ПОСЛЕДНЯЯ ПЕРЕПИСКА:"]
+             "ПОМНИШЬ О НЁМ: " + ("; ".join(S["facts"][-16:]) if S["facts"] else "пока мало")]
+    if S["feed_notes"]:
+        lines.append("НЕДАВНО ЗАЦЕПИЛО В ЛЕНТЕ (можешь упоминать как своё): " +
+                     " | ".join(n[1] for n in S["feed_notes"][-4:]))
+    lines.append("ПОСЛЕДНЯЯ ПЕРЕПИСКА:")
     for who, txt in S["hist"][-22:]:
         lines.append(("он: " if who == "u" else "ты: ") + txt)
     lines.append(extra)
@@ -154,22 +159,18 @@ def load():
     global S
     data = None
     try:
-        with open(STATE_FILE, encoding="utf-8") as f:
-            d = json.load(f)
-            if d.get("v") == VERSION: data = d
+        with open(STATE_FILE, encoding="utf-8") as f: data = json.load(f)
     except Exception: pass
     if data is None and MEM_ENV:
         ch = tg("getChat", chat_id=int(MEM_ENV))
         pm = ch.get("pinned_message") if ch else None
         if pm and pm.get("text", "").startswith("MIYA1:"):
             try:
-                d = json.loads(zlib.decompress(base64.b64decode(
+                data = json.loads(zlib.decompress(base64.b64decode(
                     pm["text"][6:])).decode())
-                if d.get("v") == VERSION:
-                    d["mem_chat"] = int(MEM_ENV); d["mem_msg"] = pm["message_id"]
-                    data = d
-            except Exception: pass
-    if data:
+                data["mem_chat"] = int(MEM_ENV); data["mem_msg"] = pm["message_id"]
+            except Exception: data = None
+    if isinstance(data, dict):
         st = fresh_state(); st.update(data); S = st
 
 def send_parts(chat, parts):
@@ -196,6 +197,80 @@ def apply_mood(delta, user_text, facts):
         f = str(f)[:90]
         if f and f not in S["facts"]: S["facts"].append(f)
 
+def clean(s):
+    s = re.sub(r"<[^>]+>", " ", s)
+    s = html.unescape(s)
+    return re.sub(r"\s+", " ", s).strip()
+
+def fetch_rss(url):
+    r = requests.get(url, timeout=20, headers=UA)
+    items = []
+    for block in re.findall(r"<item[\s>].*?</item>", r.text, re.S)[:10]:
+        t = re.search(r"<title>(.*?)</title>", block, re.S)
+        d = re.search(r"<description>(.*?)</description>", block, re.S)
+        if t:
+            items.append((clean(t.group(1)) + " — " + clean(d.group(1) if d else ""))[:200])
+    return items
+
+def fetch_tme(url):
+    name = url.rstrip("/").split("/")[-1]
+    r = requests.get("https://t.me/s/" + name, timeout=20, headers=UA)
+    out = []
+    for block in re.findall(
+            r'tgme_widget_message_text[^>]*>(.*?)</div>', r.text, re.S)[-12:]:
+        t = clean(block)
+        if len(t) > 15: out.append(t[:200])
+    return out
+
+def fetch_source(src):
+    try:
+        return fetch_tme(src) if "t.me/" in src else fetch_rss(src)
+    except Exception:
+        return []
+
+def hitem(s): return str(zlib.crc32(str(s).encode()))
+
+def mark_seen(items):
+    for it in items: S["seen"].append(hitem(it))
+    S["seen"] = S["seen"][-150:]
+
+def monitor():
+    t = time.time()
+    if t - S["last_feed"] < 9000: return
+    S["last_feed"] = t
+    act, mode = activity()
+    if mode == "sleep" or not S["owner"]: return
+    src = random.choice(S["sources"])
+    items = fetch_source(src)
+    fresh = [i for i in items if hitem(i) not in S["seen"]]
+    if not fresh: return
+    sample = random.sample(fresh, min(5, len(fresh)))
+    raw = llm(PERSONA, "СЕЙЧАС: %s. Ты листаешь ленту (%s). Вот посты:\n%s\n\n"
+              "ЗАДАЧА: выбери ОДИН пост, который зацепил бы тебя как Мию (или ничего). "
+              "Верни JSON: {\"interest\": 0-10, \"note\": \"коротко своими словами что "
+              "зацепило и твоё мнение\", \"share\": true/false} — share=true если прям "
+              "хочется рассказать ему." % (act, src, "\n".join("- " + i for i in sample)))
+    mark_seen(sample)
+    j = parse(raw)
+    if not j: return
+    note = str(j.get("note") or "")[:150]
+    if note and int(j.get("interest") or 0) >= 4:
+        S["feed_notes"].append([now().strftime("%d.%m %H:%M"), note])
+        S["feed_notes"] = S["feed_notes"][-8:]
+    if not (j.get("share") and int(j.get("interest") or 0) >= 7): return
+    if S["feed_shared"] >= 2 or t - S["last_init"] < 10800: return
+    if t - S["last_user"] < 1800 or S["resent"] > 50 or mode == "busy": return
+    if random.random() > 0.6: return
+    raw2 = llm(PERSONA, context("ЗАДАЧА: ты нашла в ленте вот это: «%s». Напиши ему "
+               "об этом первой, как делишься с человеком: «прикинь…», своё мнение, "
+               "может вопрос. 1-2 коротких сообщения. Верни JSON." % note))
+    j2 = parse(raw2)
+    parts = (j2 or {}).get("messages") or []
+    if not parts: return
+    S["hist"].append(["b", " / ".join(parts)])
+    send_parts(S["owner"], parts)
+    S["feed_shared"] += 1; S["last_init"] = t
+
 def answer(p):
     text = p["text"]; gap = int((time.time() - p["recv"]) / 60)
     act, mode = activity()
@@ -203,7 +278,7 @@ def answer(p):
              "Ответь ему как Мия. Верни JSON." % (gap, act)) if gap > 15 else \
             "ЗАДАЧА: ответь ему как Мия. Верни JSON."
     if mode == "night": extra += " Ты сонная, отвечай коротко и сонно."
-    if mode == "sleep": extra += " Ты проснулась среди ночи от его сообщения, сонная и чуть ворчливая."
+    if mode == "sleep": extra += " Он разбудил тебя среди ночи. Ты сонная, чуть ворчливая, но тебе приятно."
     raw = llm(PERSONA, context(extra + "\n\nОН: " + text))
     j = parse(raw)
     if not j:
@@ -218,7 +293,8 @@ def tick():
     S["resent"] = max(0, S["resent"] - 0.8)
     S["warmth"] += (60 - S["warmth"]) * 0.01
     day = now().strftime("%Y-%m-%d")
-    if S["init_day"] != day: S["init_day"] = day; S["init_today"] = 0
+    if S["init_day"] != day:
+        S["init_day"] = day; S["init_today"] = 0; S["feed_shared"] = 0
     if not S["owner"]: return
     t = time.time(); act, mode = activity()
     if mode == "sleep": return
@@ -235,8 +311,8 @@ def tick():
                  "неуклюжее примирение. 1-2 коротких сообщения. Верни JSON." % int(hours))
     else:
         extra = ("ЗАДАЧА: напиши ему первой просто так: мысль вслух, что случилось сегодня "
-                 "(%s), вопрос, мем словами. Не здоровайся формально. 1-2 коротких "
-                 "сообщения. Верни JSON." % act)
+                 "(%s), вопрос, мем словами, или поделись находкой из ленты. Не здоровайся "
+                 "формально. 1-2 коротких сообщения. Верни JSON." % act)
     raw = llm(PERSONA, context(extra))
     j = parse(raw)
     if not j: return
@@ -274,13 +350,29 @@ def handle(u):
         send_parts(chat, parts); save(); return
     if text.startswith("/stats"):
         tg("sendMessage", chat_id=chat, text="[система] тепло %.0f | обида %.0f | доверие %.0f | "
-           "инициатив сегодня %d | память: %s" % (S["warmth"], S["resent"], S["trust"],
-           S["init_today"], "канал" if S["mem_chat"] else "только локально"))
+           "инициатив сегодня %d | источников %d | память: %s" % (S["warmth"], S["resent"],
+           S["trust"], S["init_today"], len(S["sources"]),
+           "канал" if S["mem_chat"] else "локально"))
+        return
+    if text.startswith("/feed"):
+        arg = text[5:].strip().replace("https://t.me/s/", "https://t.me/")
+        if ("t.me/" in arg or arg.startswith("http")) and arg not in S["sources"]:
+            if len(S["sources"]) >= 8:
+                tg("sendMessage", chat_id=chat, text="[система] максимум 8 источников")
+            else:
+                S["sources"].append(arg); save()
+                tg("sendMessage", chat_id=chat, text="[система] добавила в её ленту: " + arg)
+        else:
+            tg("sendMessage", chat_id=chat, text="[система] пришли: /feed https://t.me/имя_канала "
+               "(публичный канал) или ссылку на RSS. сейчас: " + ", ".join(S["sources"]))
         return
     act, mode = activity()
     if mode == "sleep":
-        dt = now().replace(hour=9, minute=30, second=0)
-        due = dt.timestamp() + random.uniform(0, 2700)
+        if random.random() < 0.6:
+            due = time.time() + random.uniform(600, 2700)
+        else:
+            dt = now().replace(hour=9, minute=30, second=0)
+            due = dt.timestamp() + random.uniform(0, 2700)
     elif mode == "busy":
         due = time.time() + random.uniform(1200, 5400)
     elif mode == "night":
@@ -306,7 +398,7 @@ def main():
         print("НЕТ КЛЮЧЕЙ: BOT_TOKEN / ZAI_KEY")
         while True: time.sleep(60)
     load()
-    print("Мия запущена. память:", S["mem_chat"])
+    print("Мия v3 запущена. память:", S["mem_chat"], "| источников:", len(S["sources"]))
     last_tick = 0
     while True:
         try:
@@ -323,7 +415,7 @@ def main():
                 S["pending"].remove(p)
                 answer(p); save()
             if t - last_tick > 600:
-                tick(); save(); last_tick = t
+                tick(); monitor(); save(); last_tick = t
         except Exception:
             traceback.print_exc(); time.sleep(5)
 
