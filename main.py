@@ -1,15 +1,16 @@
 # -*- coding: utf-8 -*-
-# Мия v3 — Render + z.ai + мониторинг ленты
+# Мия v4 — без графика (SCHEDULE=1 вернёт), /ping диагностика
 import os, json, time, random, re, html, threading, zlib, base64, traceback
 from datetime import datetime, timezone, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import requests
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
-ZAI_KEY   = os.environ.get("ZAI_KEY") or os.environ.get("ZAI_API_KEY", "")
-TZ        = timezone(timedelta(hours=float(os.environ.get("TZ_OFFSET", "3"))))
+ZAI_KEY   = (os.environ.get("ZAI_KEY") or os.environ.get("ZAI_API_KEY", "")).strip()
+TZ        = timezone(timedelta(hours=float(os.environ.get("TZ_OFFSET", "7"))))
 MODEL     = os.environ.get("ZAI_MODEL", "glm-4.7-flash")
 MEM_ENV   = os.environ.get("MEMORY_CHAT_ID", "").strip()
+SCHEDULE  = os.environ.get("SCHEDULE", "0") == "1"
 API       = "https://api.telegram.org/bot" + BOT_TOKEN
 ZAI_URL   = "https://api.z.ai/api/paas/v4/chat/completions"
 STATE_FILE = "state.json"
@@ -50,35 +51,42 @@ def tg(method, **params):
             r = requests.post(API + "/" + method, json=params, timeout=70)
             j = r.json()
             if j.get("ok"): return j["result"]
-            print("TG FAIL", method, j.get("description"))
+            print("TG FAIL", method, j.get("description"), flush=True)
             code = j.get("error_code")
             if code == 429: time.sleep(j.get("parameters", {}).get("retry_after", 5))
             elif code == 409: time.sleep(10)
             else: return None
-        except Exception:
-            time.sleep(3)
+        except Exception as e:
+            print("TG EXC", method, repr(e)[:150], flush=True); time.sleep(3)
     return None
 
 def llm(system, user):
-    payload = {"model": MODEL, "temperature": 0.9, "max_tokens": 800,
+    payload = {"model": MODEL, "temperature": 0.9, "max_tokens": 1500,
                "thinking": {"type": "disabled"},
                "messages": [{"role": "system", "content": system},
                             {"role": "user", "content": user}]}
     for model in (MODEL, "glm-4.5-flash"):
         payload["model"] = model
-        for _ in range(2):
+        for attempt in range(2):
             try:
+                t0 = time.time()
                 r = requests.post(ZAI_URL, headers={"Authorization": "Bearer " + ZAI_KEY},
                                   json=payload, timeout=90)
+                dt = round(time.time() - t0, 1)
                 if r.status_code == 200:
-                    return r.json()["choices"][0]["message"]["content"]
-                print("ZAI FAIL", r.status_code, r.text[:200])
+                    j = r.json()
+                    c = (j["choices"][0]["message"].get("content") or "").strip()
+                    print("LLM", model, "200", dt, "s, len:", len(c), flush=True)
+                    if c: return c
+                    print("LLM EMPTY:", str(j)[:300], flush=True)
+                    break
+                print("LLM FAIL", model, r.status_code, r.text[:200], flush=True)
                 if r.status_code == 400 and "thinking" in payload:
                     payload.pop("thinking"); continue
                 if r.status_code == 429: time.sleep(8); continue
                 break
-            except Exception:
-                time.sleep(3)
+            except Exception as e:
+                print("LLM EXC", model, repr(e)[:200], flush=True); time.sleep(3)
     return None
 
 def parse(raw):
@@ -87,9 +95,11 @@ def parse(raw):
     if a >= 0 and b > a:
         try: return json.loads(raw[a:b+1])
         except Exception: pass
+    print("PARSE FAIL:", raw[:200], flush=True)
     return {"mood_delta": 0, "messages": [raw[:400]], "facts": []}
 
 def activity():
+    if not SCHEDULE: return "свободна, дома", "free"
     dt = now(); h = dt.hour + dt.minute / 60.0; wd = dt.weekday()
     if 1.0 <= h < 9.5: return "спишь", "sleep"
     if wd == 5 and 10 <= h < 16.5: return "смена в кофейне, устала", "busy"
@@ -246,7 +256,7 @@ def monitor():
     if not fresh: return
     sample = random.sample(fresh, min(5, len(fresh)))
     raw = llm(PERSONA, "СЕЙЧАС: %s. Ты листаешь ленту (%s). Вот посты:\n%s\n\n"
-              "ЗАДАЧА: выбери ОДИН пост, который зацепил бы тебя как Мию (или ничего). "
+              "ЗАДАЧА: выбери ОДИН пост, который зацепил бы тебя как Мия (или ничего). "
               "Верни JSON: {\"interest\": 0-10, \"note\": \"коротко своими словами что "
               "зацепило и твоё мнение\", \"share\": true/false} — share=true если прям "
               "хочется рассказать ему." % (act, src, "\n".join("- " + i for i in sample)))
@@ -322,6 +332,26 @@ def tick():
     send_parts(S["owner"], parts)
     S["init_today"] += 1; S["last_init"] = t
 
+def ping(chat):
+    tg("sendMessage", chat_id=chat, text="[система] тело: ок, проверяю мозг…")
+    t0 = time.time()
+    try:
+        r = requests.post(ZAI_URL, headers={"Authorization": "Bearer " + ZAI_KEY},
+                          json={"model": MODEL, "max_tokens": 1500,
+                                "thinking": {"type": "disabled"},
+                                "messages": [{"role": "user", "content": "ответь одним словом: мяу"}]},
+                          timeout=90)
+        dt = round(time.time() - t0, 1)
+        if r.status_code == 200:
+            c = (r.json()["choices"][0]["message"].get("content") or "").strip()
+            tg("sendMessage", chat_id=chat,
+               text="[система] мозг: OK за %ss, модель %s, ответ: «%s»" % (dt, MODEL, c[:80] or "ПУСТО"))
+        else:
+            tg("sendMessage", chat_id=chat,
+               text="[система] мозг: FAIL %s %s" % (r.status_code, r.text[:250]))
+    except Exception as e:
+        tg("sendMessage", chat_id=chat, text="[система] мозг: EXC " + repr(e)[:250])
+
 def handle(u):
     if "channel_post" in u:
         ch = u["channel_post"]["chat"]
@@ -339,7 +369,10 @@ def handle(u):
     if not text:
         text = "[стикер]" if m.get("sticker") else "[фото]" if m.get("photo") \
                else "[голосовое]" if m.get("voice") else "[что-то прислал]"
+    print("MSG:", text[:80], flush=True)
     S["last_user"] = time.time()
+    if text.startswith("/ping"):
+        ping(chat); return
     if text.startswith("/start"):
         raw = llm(PERSONA, context("ЗАДАЧА: он только что написал тебе впервые (или /start). "
                  "Познакомься как Мия: живо, чуть неловко, с любопытством. 1-3 коротких "
@@ -350,9 +383,9 @@ def handle(u):
         send_parts(chat, parts); save(); return
     if text.startswith("/stats"):
         tg("sendMessage", chat_id=chat, text="[система] тепло %.0f | обида %.0f | доверие %.0f | "
-           "инициатив сегодня %d | источников %d | память: %s" % (S["warmth"], S["resent"],
-           S["trust"], S["init_today"], len(S["sources"]),
-           "канал" if S["mem_chat"] else "локально"))
+           "инициатив сегодня %d | источников %d | график: %s | память: %s" % (S["warmth"],
+           S["resent"], S["trust"], S["init_today"], len(S["sources"]),
+           "вкл" if SCHEDULE else "выкл", "канал" if S["mem_chat"] else "локально"))
         return
     if text.startswith("/feed"):
         arg = text[5:].strip().replace("https://t.me/s/", "https://t.me/")
@@ -367,7 +400,9 @@ def handle(u):
                "(публичный канал) или ссылку на RSS. сейчас: " + ", ".join(S["sources"]))
         return
     act, mode = activity()
-    if mode == "sleep":
+    if not SCHEDULE:
+        due = time.time() + random.uniform(3, 12)
+    elif mode == "sleep":
         if random.random() < 0.6:
             due = time.time() + random.uniform(600, 2700)
         else:
@@ -395,10 +430,10 @@ def main():
     threading.Thread(target=lambda: HTTPServer(("0.0.0.0", port), H).serve_forever(),
                      daemon=True).start()
     if not BOT_TOKEN or not ZAI_KEY:
-        print("НЕТ КЛЮЧЕЙ: BOT_TOKEN / ZAI_KEY")
+        print("НЕТ КЛЮЧЕЙ: BOT_TOKEN / ZAI_KEY", flush=True)
         while True: time.sleep(60)
     load()
-    print("Мия v3 запущена. память:", S["mem_chat"], "| источников:", len(S["sources"]))
+    print("Мия v4 запущена. график:", SCHEDULE, "| память:", S["mem_chat"], flush=True)
     last_tick = 0
     while True:
         try:
