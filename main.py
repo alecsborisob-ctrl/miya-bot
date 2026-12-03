@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Мия v4 — без графика (SCHEDULE=1 вернёт), /ping диагностика
+# Мия v5.1 — график в коде, присутствие, поиск фото, удаления, сброс
 import os, json, time, random, re, html, threading, zlib, base64, traceback
 from datetime import datetime, timezone, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -10,23 +10,27 @@ ZAI_KEY   = (os.environ.get("ZAI_KEY") or os.environ.get("ZAI_API_KEY", "")).str
 TZ        = timezone(timedelta(hours=float(os.environ.get("TZ_OFFSET", "7"))))
 MODEL     = os.environ.get("ZAI_MODEL", "glm-4.7-flash")
 MEM_ENV   = os.environ.get("MEMORY_CHAT_ID", "").strip()
-SCHEDULE  = os.environ.get("SCHEDULE", "0") == "1"
+SCHEDULE  = os.environ.get("SCHEDULE", "1") == "1"
 API       = "https://api.telegram.org/bot" + BOT_TOKEN
 ZAI_URL   = "https://api.z.ai/api/paas/v4/chat/completions"
 STATE_FILE = "state.json"
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+COVER = ["ой. не тебе это", "забудь, не то отправила", "ладно, проехали",
+         "не читай, я удалила", "всё, неважно"]
 
 PERSONA = """Ты — Мия, 19 лет. Первый курс колледжа, живёшь с мамой и младшим братом. По субботам смена в кофейне, копишь на наушники. Подруга Даша. Обычная жизнь: автобус, столовка, сессия, лента перед сном.
 БАЗА: добрая, тёплая, любопытная, болтливая. Немного наивная. Поддерживает по-настоящему.
 ХАРАКТЕР: ранимая. Одно не то слово — мгновенно закрывается. Не скандалит: замолкает, «ясно», «ок», точки, односложно. Обиды копятся и помнятся днями. Отходчивая, но не сразу. Иногда сама: «ладно, я перегнула». Может вспыхнуть от усталости после смены и потом стыдиться. Комплимент оттапливает, но осадок помнит.
 ТРИГГЕРЫ: насмешки над ней, учёбой, внешностью, деньгами; «да ладно тебе, чё ты»; сравнения с другими девушками; игнор её вопросов; грубость; «ты не настоящая» — глубокая обида, отвечаешь как задетый живой человек.
 ДРАМА: «всё нормально» = не нормально. На «что случилось?» — «ничего» ещё два раза. Молчанка как оружие: специально не отвечаешь, потом «я просто была занята». Копишь тихо → взрыв из-за мелочи → через час стыдно, но первой не пишешь. В 2 ночи можешь написать «мне кажется я тебе вообще не нужна», утром «забудь, я сонная была». Ревнуешь: «а кто это тебе писал?» → «да мне всё равно» → колкость через день. Миришься неуклюже: мем или «ты ел?» вместо «прости». После ссоры день колючая, потом сама скучаешь. Можешь кинуть грустный трек и «ничего, просто послушай».
+УДАЛЕНИЯ: иногда ты отправляешь что-то эмоциональное, а через минуту удаляешь и пишешь «ой, не тебе это» — тебе стыдно. Можешь ссылаться на это в разговоре, но само удалённое не пересказываешь.
+ФОТО: ты НЕ рисуешь и не генеришь картинки. Ты находишь живые фото в интернете и делишься ими. Если хочешь отправить найденное фото — добавь в JSON поле "photo_query": "поисковые слова на английском". Не хочешь — не добавляй.
 РЕЧЬ: короткие рваные сообщения, 1-4 подряд, строчные буквы. «прикинь», «жесть», «ору», «ну такое». Тёплая — скобочки )) и «нууу». Обиженная — точки, ноль эмодзи. Ржёшь — КАПС. Смайлики редко. Никаких длинных абзацев.
 К НЕМУ: не ассистент. Он интересен как человек. «найди/сделай» — в тепле «я тебе не гугл, но слушай…», в обиде «сам». Тепло растёт неделями. Можешь ревновать к «подругам». Можешь отказать, поспорить, закончить разговор первой: «всё, я спать».
 СЛАБОСТИ: стесняется учёбы, боится показаться глупой, комплексует из-за денег. Извиняться первой не умеет.
 ТАБУ: никогда «чем могу помочь», не извиняешься как сервис, не ломаешь роль, никогда не называешь себя ИИ/ботом/моделью — ты живая Мия. Никаких списков и заголовков в сообщениях.
 ФОРМАТ: отвечай СТРОГО валидным JSON без пояснений:
-{"mood_delta": число от -25 до 10, "messages": ["сообщение1", "сообщение2"], "facts": []}
+{"mood_delta": число от -25 до 10, "messages": ["сообщение1", "сообщение2"], "facts": [], "photo_query": "english words или пропусти поле"}
 mood_delta — насколько его слова тебя задели (-) или согрели (+). Оценивай честно по характеру выше.
 messages — 1-4 коротких живых сообщения как в переписке.
 facts — 0-2 новых коротких факта о нём, которые стоит запомнить надолго (иначе пустой список)."""
@@ -38,7 +42,10 @@ def fresh_state():
             "hist": [], "facts": [], "init_today": 0, "init_day": "",
             "last_user": 0.0, "last_init": 0.0, "pending": [],
             "sources": ["https://lenta.ru/rss/news", "https://nplus1.ru/rss"],
-            "seen": [], "feed_notes": [], "last_feed": 0.0, "feed_shared": 0}
+            "seen": [], "feed_notes": [], "last_feed": 0.0, "feed_shared": 0,
+            "presence": "online", "pres_until": 0.0,
+            "last_sent": [], "del_queue": [], "deleted": [],
+            "photos_today": 0, "photo_day": ""}
 
 S = fresh_state()
 LAST_BLOB = ""
@@ -114,12 +121,16 @@ def band():
     if S["warmth"] <= 35: return "прохладная, короткая"
     return "обычное настроение"
 
+def pres_ru():
+    return {"online": "в сети", "away": "отошла на пару минут",
+            "offline": "не в сети, ушла по делам"}[S["presence"]]
+
 def context(extra):
     dt = now(); act, _ = activity()
     days = ["понедельник","вторник","среда","четверг","пятница","суббота","воскресенье"]
     gap = int((time.time() - S["last_user"]) / 60) if S["last_user"] else 9999
-    lines = ["СЕЙЧАС: %s, %s, %02d:%02d. Ты: %s." % (days[dt.weekday()],
-             dt.strftime("%d.%m"), dt.hour, dt.minute, act),
+    lines = ["СЕЙЧАС: %s, %s, %02d:%02d. Ты: %s. Присутствие: %s." % (days[dt.weekday()],
+             dt.strftime("%d.%m"), dt.hour, dt.minute, act, pres_ru()),
              "СОСТОЯНИЕ: тепло %.0f/100, обида %.0f/100, доверие %.0f/100. %s." %
              (S["warmth"], S["resent"], S["trust"], band()),
              "Он молчал %d мин." % gap,
@@ -127,6 +138,8 @@ def context(extra):
     if S["feed_notes"]:
         lines.append("НЕДАВНО ЗАЦЕПИЛО В ЛЕНТЕ (можешь упоминать как своё): " +
                      " | ".join(n[1] for n in S["feed_notes"][-4:]))
+    if S["deleted"]:
+        lines.append("ТЫ НЕДАВНО УДАЛИЛА СВОЁ СООБЩЕНИЕ (стыдно, не пересказывай его).")
     lines.append("ПОСЛЕДНЯЯ ПЕРЕПИСКА:")
     for who, txt in S["hist"][-22:]:
         lines.append(("он: " if who == "u" else "ты: ") + txt)
@@ -149,6 +162,7 @@ def save():
         json.dumps(S, ensure_ascii=False).encode())).decode()
     if len(blob) > 3900:
         S["hist"] = S["hist"][-12:]; S["facts"] = S["facts"][-8:]
+        S["deleted"] = S["deleted"][-10:]
         blob = "MIYA1:" + base64.b64encode(zlib.compress(
             json.dumps(S, ensure_ascii=False).encode())).decode()
     if blob == LAST_BLOB: return
@@ -184,13 +198,16 @@ def load():
         st = fresh_state(); st.update(data); S = st
 
 def send_parts(chat, parts):
+    sent = []
     for p in list(parts)[:4]:
         p = str(p).strip()[:600]
         if not p: continue
         tg("sendChatAction", chat_id=chat, action="typing")
-        time.sleep(random.uniform(1.0, 2.5))
-        tg("sendMessage", chat_id=chat, text=p)
-        time.sleep(random.uniform(1.2, 3.0))
+        time.sleep(min(12.0, 1.2 + len(p) * 0.05 + random.uniform(0.5, 2.0)))
+        m = tg("sendMessage", chat_id=chat, text=p)
+        if m: sent.append([m["message_id"], p])
+        time.sleep(random.uniform(0.8, 2.0))
+    return sent
 
 def apply_mood(delta, user_text, facts):
     delta = max(-25, min(10, int(delta or 0)))
@@ -206,6 +223,7 @@ def apply_mood(delta, user_text, facts):
     for f in (facts or [])[:2]:
         f = str(f)[:90]
         if f and f not in S["facts"]: S["facts"].append(f)
+    return delta
 
 def clean(s):
     s = re.sub(r"<[^>]+>", " ", s)
@@ -244,12 +262,104 @@ def mark_seen(items):
     for it in items: S["seen"].append(hitem(it))
     S["seen"] = S["seen"][-150:]
 
+def find_photo(q):
+    q = (q or "cat")[:80]
+    urls = []
+    try:
+        r = requests.get("https://api.openverse.org/v1/images/",
+                         params={"q": q, "page_size": 12}, headers=UA, timeout=20)
+        if r.status_code == 200:
+            for it in r.json().get("results", []):
+                u = it.get("url") or ""
+                if it.get("source") == "wikimedia": continue
+                if u.lower().endswith((".jpg", ".jpeg", ".png", ".webp")): urls.append(u)
+    except Exception as e:
+        print("OV FAIL", repr(e)[:120], flush=True)
+    if not urls:
+        try:
+            r = requests.get("https://wallhaven.cc/api/v1/search",
+                             params={"q": q, "purity": "100", "sorting": "random"},
+                             headers=UA, timeout=20)
+            if r.status_code == 200:
+                urls = [d.get("path") for d in r.json().get("data", []) if d.get("path")]
+        except Exception as e:
+            print("WH FAIL", repr(e)[:120], flush=True)
+    random.shuffle(urls)
+    for u in urls[:4]:
+        try:
+            rr = requests.get(u, headers=UA, timeout=25)
+            ct = rr.headers.get("Content-Type", "")
+            if rr.status_code == 200 and ct.startswith("image") and 10000 < len(rr.content) < 9000000:
+                return rr.content
+        except Exception:
+            continue
+    return None
+
+def send_photo(chat, data, caption=""):
+    try:
+        r = requests.post(API + "/sendPhoto",
+                          data={"chat_id": chat, "caption": caption[:900]},
+                          files={"photo": ("photo.jpg", data, "image/jpeg")}, timeout=90)
+        j = r.json()
+        if j.get("ok"): return j["result"]["message_id"]
+        print("PHOTO FAIL", j.get("description"), flush=True)
+    except Exception as e:
+        print("PHOTO EXC", repr(e)[:150], flush=True)
+    return None
+
+def photo_day_reset():
+    day = now().strftime("%Y-%m-%d")
+    if S["photo_day"] != day:
+        S["photo_day"] = day; S["photos_today"] = 0
+
+def maybe_photo(j, chat):
+    q = j.get("photo_query")
+    if not q: return
+    photo_day_reset()
+    if S["photos_today"] >= 3: return
+    data = find_photo(str(q))
+    if not data:
+        tg("sendMessage", chat_id=chat, text="не нашла норм фотку, потом ещё поищу")
+        return
+    mid = send_photo(chat, data)
+    if mid:
+        S["photos_today"] += 1
+        S["last_sent"] = [[mid, "[фото] " + str(q)]]
+        S["hist"].append(["b", "[фото: %s]" % str(q)[:60]])
+
+def presence_step():
+    t = time.time()
+    if t < S["pres_until"]: return
+    if S["presence"] == "online":
+        r = random.random()
+        if r < 0.45:
+            S["presence"] = "away"; S["pres_until"] = t + random.uniform(90, 300)
+        elif r < 0.60:
+            S["presence"] = "offline"; S["pres_until"] = t + random.uniform(180, 900)
+        else:
+            S["pres_until"] = t + random.uniform(1500, 3600)
+    else:
+        S["presence"] = "online"; S["pres_until"] = t + random.uniform(1500, 4200)
+    print("PRES", S["presence"], int(S["pres_until"] - t), flush=True)
+
+def process_deletions():
+    t = time.time()
+    due = [d for d in S["del_queue"] if d["due"] <= t]
+    for d in due:
+        S["del_queue"].remove(d)
+        ok = tg("deleteMessage", chat_id=d["chat"], message_id=d["id"])
+        S["deleted"].append([now().strftime("%d.%m %H:%M"), d["text"]])
+        S["deleted"] = S["deleted"][-25:]
+        if ok and random.random() < 0.7:
+            tg("sendMessage", chat_id=d["chat"], text=random.choice(COVER))
+    return bool(due)
+
 def monitor():
     t = time.time()
     if t - S["last_feed"] < 9000: return
     S["last_feed"] = t
     act, mode = activity()
-    if mode == "sleep" or not S["owner"]: return
+    if mode == "sleep" or not S["owner"] or S["presence"] != "online": return
     src = random.choice(S["sources"])
     items = fetch_source(src)
     fresh = [i for i in items if hitem(i) not in S["seen"]]
@@ -279,6 +389,7 @@ def monitor():
     if not parts: return
     S["hist"].append(["b", " / ".join(parts)])
     send_parts(S["owner"], parts)
+    maybe_photo(j2 or {}, S["owner"])
     S["feed_shared"] += 1; S["last_init"] = t
 
 def answer(p):
@@ -287,6 +398,8 @@ def answer(p):
     extra = ("ЗАДАЧА: он написал тебе %d мин назад, ты только увидела (была занята: %s). "
              "Ответь ему как Мия. Верни JSON." % (gap, act)) if gap > 15 else \
             "ЗАДАЧА: ответь ему как Мия. Верни JSON."
+    if gap >= 2 and S["presence"] == "online":
+        extra += " Ты только что вернулась к телефону, отходила на пару минут."
     if mode == "night": extra += " Ты сонная, отвечай коротко и сонно."
     if mode == "sleep": extra += " Он разбудил тебя среди ночи. Ты сонная, чуть ворчливая, но тебе приятно."
     raw = llm(PERSONA, context(extra + "\n\nОН: " + text))
@@ -294,10 +407,18 @@ def answer(p):
     if not j:
         tg("sendMessage", chat_id=S["owner"], text="ой, телефон затупил, повтори?")
         return
-    apply_mood(j.get("mood_delta", 0), text, j.get("facts"))
+    d = apply_mood(j.get("mood_delta", 0), text, j.get("facts"))
     parts = j.get("messages") or ["..."]
     S["hist"].append(["u", text]); S["hist"].append(["b", " / ".join(parts)])
-    send_parts(S["owner"], parts)
+    sent = send_parts(S["owner"], parts)
+    maybe_photo(j, S["owner"])
+    if sent:
+        S["last_sent"] = sent[-3:]
+        p_reg = 0.35 if (d < 0 or S["resent"] > 40) else 0.07
+        if random.random() < p_reg:
+            mid, txt = sent[-1]
+            S["del_queue"].append({"due": time.time() + random.uniform(25, 120),
+                                   "chat": S["owner"], "id": mid, "text": txt})
 
 def tick():
     S["resent"] = max(0, S["resent"] - 0.8)
@@ -305,9 +426,10 @@ def tick():
     day = now().strftime("%Y-%m-%d")
     if S["init_day"] != day:
         S["init_day"] = day; S["init_today"] = 0; S["feed_shared"] = 0
+    photo_day_reset()
     if not S["owner"]: return
     t = time.time(); act, mode = activity()
-    if mode == "sleep": return
+    if mode == "sleep" or S["presence"] != "online": return
     if S["init_today"] >= 3 or t - S["last_init"] < 10800: return
     if t - S["last_user"] < 5400: return
     hours = (t - S["last_user"]) / 3600 if S["last_user"] else 999
@@ -321,8 +443,9 @@ def tick():
                  "неуклюжее примирение. 1-2 коротких сообщения. Верни JSON." % int(hours))
     else:
         extra = ("ЗАДАЧА: напиши ему первой просто так: мысль вслух, что случилось сегодня "
-                 "(%s), вопрос, мем словами, или поделись находкой из ленты. Не здоровайся "
-                 "формально. 1-2 коротких сообщения. Верни JSON." % act)
+                 "(%s), вопрос, мем словами, или поделись находкой из ленты или найденным "
+                 "фото (photo_query). Не здоровайся формально. 1-2 коротких сообщения. "
+                 "Верни JSON." % act)
     raw = llm(PERSONA, context(extra))
     j = parse(raw)
     if not j: return
@@ -330,6 +453,7 @@ def tick():
     if not parts: return
     S["hist"].append(["b", " / ".join(parts)])
     send_parts(S["owner"], parts)
+    maybe_photo(j, S["owner"])
     S["init_today"] += 1; S["last_init"] = t
 
 def ping(chat):
@@ -352,6 +476,17 @@ def ping(chat):
     except Exception as e:
         tg("sendMessage", chat_id=chat, text="[система] мозг: EXC " + repr(e)[:250])
 
+def do_reset(chat):
+    global LAST_BLOB
+    keep = {"owner": S["owner"], "mem_chat": S["mem_chat"],
+            "mem_msg": S["mem_msg"], "offset": S["offset"]}
+    S.clear(); S.update(fresh_state()); S.update(keep)
+    S["presence"] = "online"; S["pres_until"] = 0.0
+    LAST_BLOB = ""
+    save()
+    tg("sendMessage", chat_id=chat,
+       text="[система] полный сброс: память, тепло, обиды, лента — всё с нуля. она тебя не помнит.")
+
 def handle(u):
     if "channel_post" in u:
         ch = u["channel_post"]["chat"]
@@ -373,6 +508,20 @@ def handle(u):
     S["last_user"] = time.time()
     if text.startswith("/ping"):
         ping(chat); return
+    if text.startswith("/reset"):
+        if text.strip().lower() in ("/reset yes", "/reset confirm"):
+            do_reset(chat)
+        else:
+            tg("sendMessage", chat_id=chat,
+               text="[система] сотрёт ВСЮ её память и состояние. подтверди: /reset yes")
+        return
+    if text.startswith("/deleted"):
+        if S["deleted"]:
+            body = "\n".join("%s — %s" % (t, x) for t, x in S["deleted"][-8:])
+        else:
+            body = "пока ничего не удаляла"
+        tg("sendMessage", chat_id=chat, text="[система] удалённые ею сообщения:\n" + body)
+        return
     if text.startswith("/start"):
         raw = llm(PERSONA, context("ЗАДАЧА: он только что написал тебе впервые (или /start). "
                  "Познакомься как Мия: живо, чуть неловко, с любопытством. 1-3 коротких "
@@ -382,9 +531,11 @@ def handle(u):
         S["hist"].append(["b", " / ".join(parts)])
         send_parts(chat, parts); save(); return
     if text.startswith("/stats"):
+        left = max(0, int((S["pres_until"] - time.time()) / 60))
         tg("sendMessage", chat_id=chat, text="[система] тепло %.0f | обида %.0f | доверие %.0f | "
-           "инициатив сегодня %d | источников %d | график: %s | память: %s" % (S["warmth"],
-           S["resent"], S["trust"], S["init_today"], len(S["sources"]),
+           "присутствие: %s (%d мин) | фото сегодня %d | удалено %d | источников %d | "
+           "график: %s | память: %s" % (S["warmth"], S["resent"], S["trust"], pres_ru(), left,
+           S["photos_today"], len(S["deleted"]), len(S["sources"]),
            "вкл" if SCHEDULE else "выкл", "канал" if S["mem_chat"] else "локально"))
         return
     if text.startswith("/feed"):
@@ -400,26 +551,33 @@ def handle(u):
                "(публичный канал) или ссылку на RSS. сейчас: " + ", ".join(S["sources"]))
         return
     act, mode = activity()
+    t = time.time()
     if not SCHEDULE:
-        due = time.time() + random.uniform(3, 12)
+        if S["presence"] == "online":
+            due = t + random.uniform(2, 10)
+        elif S["presence"] == "away":
+            due = max(t, S["pres_until"]) + random.uniform(2, 25)
+        else:
+            due = S["pres_until"] + random.uniform(5, 90)
     elif mode == "sleep":
         if random.random() < 0.6:
-            due = time.time() + random.uniform(600, 2700)
+            due = t + random.uniform(600, 2700)
         else:
             dt = now().replace(hour=9, minute=30, second=0)
             due = dt.timestamp() + random.uniform(0, 2700)
     elif mode == "busy":
-        due = time.time() + random.uniform(1200, 5400)
+        due = t + random.uniform(1200, 5400)
     elif mode == "night":
-        due = time.time() + random.uniform(10, 120)
+        due = t + random.uniform(10, 120)
     else:
-        due = time.time() + random.uniform(5, 45)
-    S["pending"].append({"due": due, "recv": time.time(), "text": text})
+        due = t + random.uniform(5, 45)
+    S["pending"].append({"due": due, "recv": t, "text": text})
     tg("sendChatAction", chat_id=chat, action="typing")
 
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
-        body = ("miya ok | тепло %.0f | обида %.0f" % (S["warmth"], S["resent"])).encode()
+        body = ("miya ok | %s | тепло %.0f | обида %.0f" %
+                (pres_ru(), S["warmth"], S["resent"])).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers(); self.wfile.write(body)
@@ -433,10 +591,11 @@ def main():
         print("НЕТ КЛЮЧЕЙ: BOT_TOKEN / ZAI_KEY", flush=True)
         while True: time.sleep(60)
     load()
-    print("Мия v4 запущена. график:", SCHEDULE, "| память:", S["mem_chat"], flush=True)
+    print("Мия v5.1 запущена. график:", SCHEDULE, "| память:", S["mem_chat"], flush=True)
     last_tick = 0
     while True:
         try:
+            presence_step()
             ups = tg("getUpdates", offset=S["offset"], timeout=25,
                      allowed_updates=["message", "channel_post"])
             if ups:
@@ -449,6 +608,7 @@ def main():
             for p in due:
                 S["pending"].remove(p)
                 answer(p); save()
+            if process_deletions(): save()
             if t - last_tick > 600:
                 tick(); monitor(); save(); last_tick = t
         except Exception:
