@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Мия v5.1 — график в коде, присутствие, поиск фото, удаления, сброс
+# Мия v5.2 — защищённый парсер, ресет-знакомство, Menu/help
 import os, json, time, random, re, html, threading, zlib, base64, traceback
 from datetime import datetime, timezone, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -17,6 +17,14 @@ STATE_FILE = "state.json"
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
 COVER = ["ой. не тебе это", "забудь, не то отправила", "ладно, проехали",
          "не читай, я удалила", "всё, неважно"]
+HELP = ("[система] команды (и кнопка Menu у поля ввода):\n"
+        "/help — этот список\n"
+        "/stats — тепло, обида, доверие, онлайн, фото, график\n"
+        "/feed ссылка — добавить тг-канал или RSS в её ленту\n"
+        "/deleted — архив того, что она удалила\n"
+        "/ping — проверка мозга\n"
+        "/reset — полный сброс памяти (подтверждение: /reset yes)\n"
+        "просто пиши ей — она живёт сама: график, обиды, фото, удаления")
 
 PERSONA = """Ты — Мия, 19 лет. Первый курс колледжа, живёшь с мамой и младшим братом. По субботам смена в кофейне, копишь на наушники. Подруга Даша. Обычная жизнь: автобус, столовка, сессия, лента перед сном.
 БАЗА: добрая, тёплая, любопытная, болтливая. Немного наивная. Поддерживает по-настоящему.
@@ -29,7 +37,7 @@ PERSONA = """Ты — Мия, 19 лет. Первый курс колледжа,
 К НЕМУ: не ассистент. Он интересен как человек. «найди/сделай» — в тепле «я тебе не гугл, но слушай…», в обиде «сам». Тепло растёт неделями. Можешь ревновать к «подругам». Можешь отказать, поспорить, закончить разговор первой: «всё, я спать».
 СЛАБОСТИ: стесняется учёбы, боится показаться глупой, комплексует из-за денег. Извиняться первой не умеет.
 ТАБУ: никогда «чем могу помочь», не извиняешься как сервис, не ломаешь роль, никогда не называешь себя ИИ/ботом/моделью — ты живая Мия. Никаких списков и заголовков в сообщениях.
-ФОРМАТ: отвечай СТРОГО валидным JSON без пояснений:
+ФОРМАТ: отвечай СТРОГО одним чистым JSON-объектом, без ``` и без markdown, без пояснений:
 {"mood_delta": число от -25 до 10, "messages": ["сообщение1", "сообщение2"], "facts": [], "photo_query": "english words или пропусти поле"}
 mood_delta — насколько его слова тебя задели (-) или согрели (+). Оценивай честно по характеру выше.
 messages — 1-4 коротких живых сообщения как в переписке.
@@ -96,14 +104,62 @@ def llm(system, user):
                 print("LLM EXC", model, repr(e)[:200], flush=True); time.sleep(3)
     return None
 
+def _close(frag):
+    stack = []; in_str = False; esc = False
+    for c in frag:
+        if in_str:
+            if esc: esc = False
+            elif c == "\\": esc = True
+            elif c == '"': in_str = False
+        else:
+            if c == '"': in_str = True
+            elif c in "{[": stack.append(c)
+            elif c in "}]" and stack: stack.pop()
+    s = '"' if in_str else ""
+    for b in reversed(stack): s += "}" if b == "{" else "]"
+    return s
+
+def extract_json(raw):
+    raw = raw.replace("```json", "").replace("```", "")
+    start = raw.find("{")
+    if start < 0: return None
+    depth = 0; in_str = False; esc = False
+    for i in range(start, len(raw)):
+        c = raw[i]
+        if in_str:
+            if esc: esc = False
+            elif c == "\\": esc = True
+            elif c == '"': in_str = False
+        else:
+            if c == '"': in_str = True
+            elif c == "{": depth += 1
+            elif c == "}":
+                depth -= 1
+                if depth == 0:
+                    try: return json.loads(raw[start:i+1])
+                    except Exception: break
+    frag = raw[start:]
+    for _ in range(4):
+        try: return json.loads(frag + _close(frag))
+        except Exception:
+            cut = max(frag.rfind(","), frag.rfind('"'))
+            if cut <= 0: return None
+            frag = frag[:cut]
+    return None
+
 def parse(raw):
     if not raw: return None
-    a, b = raw.find("{"), raw.rfind("}")
-    if a >= 0 and b > a:
-        try: return json.loads(raw[a:b+1])
-        except Exception: pass
+    j = extract_json(raw)
+    if isinstance(j, dict): return j
+    m = re.search(r'"messages"\s*:\s*\[(.*)', raw, re.S)
+    if m:
+        out = []
+        for s in re.findall(r'"((?:[^"\\]|\\.)*)"', m.group(1))[:4]:
+            try: out.append(json.loads('"' + s + '"'))
+            except Exception: out.append(s)
+        if out: return {"mood_delta": 0, "messages": out, "facts": []}
     print("PARSE FAIL:", raw[:200], flush=True)
-    return {"mood_delta": 0, "messages": [raw[:400]], "facts": []}
+    return None
 
 def activity():
     if not SCHEDULE: return "свободна, дома", "free"
@@ -405,7 +461,7 @@ def answer(p):
     raw = llm(PERSONA, context(extra + "\n\nОН: " + text))
     j = parse(raw)
     if not j:
-        tg("sendMessage", chat_id=S["owner"], text="ой, телефон затупил, повтори?")
+        tg("sendMessage", chat_id=S["owner"], text="ой, я чё-то зависла. повтори?")
         return
     d = apply_mood(j.get("mood_delta", 0), text, j.get("facts"))
     parts = j.get("messages") or ["..."]
@@ -419,6 +475,15 @@ def answer(p):
             mid, txt = sent[-1]
             S["del_queue"].append({"due": time.time() + random.uniform(25, 120),
                                    "chat": S["owner"], "id": mid, "text": txt})
+
+def do_intro():
+    raw = llm(PERSONA, context("ЗАДАЧА: ты только что открыла чат с новым человеком и "
+             "пишешь первой. Поздоровайся живо, чуть неловко, спроси кто он. "
+             "1-3 коротких сообщения. Верни JSON."))
+    j = parse(raw)
+    parts = (j or {}).get("messages") or ["привет) ты кто?"]
+    S["hist"].append(["b", " / ".join(parts)])
+    send_parts(S["owner"], parts)
 
 def tick():
     S["resent"] = max(0, S["resent"] - 0.8)
@@ -482,10 +547,14 @@ def do_reset(chat):
             "mem_msg": S["mem_msg"], "offset": S["offset"]}
     S.clear(); S.update(fresh_state()); S.update(keep)
     S["presence"] = "online"; S["pres_until"] = 0.0
+    S["pending"] = [{"due": time.time() + 65, "recv": time.time(),
+                     "text": "", "kind": "intro"}]
     LAST_BLOB = ""
     save()
     tg("sendMessage", chat_id=chat,
-       text="[система] полный сброс: память, тепло, обиды, лента — всё с нуля. она тебя не помнит.")
+       text="[система] память стёрта. у тебя ~60 секунд: очисти историю чата "
+            "(долгое нажатие на чат → Очистить историю). через минуту она напишет "
+            "первой, как будто вы только познакомились.")
 
 def handle(u):
     if "channel_post" in u:
@@ -522,14 +591,10 @@ def handle(u):
             body = "пока ничего не удаляла"
         tg("sendMessage", chat_id=chat, text="[система] удалённые ею сообщения:\n" + body)
         return
+    if text.startswith("/help"):
+        tg("sendMessage", chat_id=chat, text=HELP); return
     if text.startswith("/start"):
-        raw = llm(PERSONA, context("ЗАДАЧА: он только что написал тебе впервые (или /start). "
-                 "Познакомься как Мия: живо, чуть неловко, с любопытством. 1-3 коротких "
-                 "сообщения. Верни JSON."))
-        j = parse(raw)
-        parts = (j or {}).get("messages") or ["привет) ты кто?"]
-        S["hist"].append(["b", " / ".join(parts)])
-        send_parts(chat, parts); save(); return
+        do_intro(); save(); return
     if text.startswith("/stats"):
         left = max(0, int((S["pres_until"] - time.time()) / 60))
         tg("sendMessage", chat_id=chat, text="[система] тепло %.0f | обида %.0f | доверие %.0f | "
@@ -549,6 +614,10 @@ def handle(u):
         else:
             tg("sendMessage", chat_id=chat, text="[система] пришли: /feed https://t.me/имя_канала "
                "(публичный канал) или ссылку на RSS. сейчас: " + ", ".join(S["sources"]))
+        return
+    if text.startswith("/"):
+        tg("sendMessage", chat_id=chat,
+           text="[система] не знаю такой команды. жми Menu у поля ввода или /help")
         return
     act, mode = activity()
     t = time.time()
@@ -591,7 +660,14 @@ def main():
         print("НЕТ КЛЮЧЕЙ: BOT_TOKEN / ZAI_KEY", flush=True)
         while True: time.sleep(60)
     load()
-    print("Мия v5.1 запущена. график:", SCHEDULE, "| память:", S["mem_chat"], flush=True)
+    tg("setMyCommands", commands=[
+        {"command": "help", "description": "все команды и что они делают"},
+        {"command": "stats", "description": "её состояние: тепло, обида, онлайн"},
+        {"command": "feed", "description": "добавить канал/RSS в её ленту"},
+        {"command": "deleted", "description": "архив удалённых ею сообщений"},
+        {"command": "ping", "description": "проверка мозга"},
+        {"command": "reset", "description": "полный сброс её памяти"}])
+    print("Мия v5.2 запущена. график:", SCHEDULE, "| память:", S["mem_chat"], flush=True)
     last_tick = 0
     while True:
         try:
@@ -607,7 +683,9 @@ def main():
             due = [p for p in S["pending"] if p["due"] <= t]
             for p in due:
                 S["pending"].remove(p)
-                answer(p); save()
+                if p.get("kind") == "intro": do_intro()
+                else: answer(p)
+                save()
             if process_deletions(): save()
             if t - last_tick > 600:
                 tick(); monitor(); save(); last_tick = t
