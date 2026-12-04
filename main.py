@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Мия v5.3 — эмоции, прощение, смелость, память деталей, фото-гейт
+# Мия v5.4 — адресное прощение, импульсы-удаления, живая речь, память 2 поста
 import os, json, time, random, re, html, threading, zlib, base64, traceback
 from datetime import datetime, timezone, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -15,8 +15,10 @@ API       = "https://api.telegram.org/bot" + BOT_TOKEN
 ZAI_URL   = "https://api.z.ai/api/paas/v4/chat/completions"
 STATE_FILE = "state.json"
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
-COVER = ["ой. не тебе это", "забудь, не то отправила", "ладно, проехали",
-         "не читай, я удалила", "всё, неважно"]
+COVER_HURT = ["забудь. я не это хотела сказать", "всё, проехали",
+              "я не со зла. просто устала", "не читай это. пожалуйста"]
+COVER_SOFT = ["ой. не тебе это", "всё, неважно", "забудь, я чё-то раскисла",
+              "ладно, проехали)"]
 HELP = ("[система] команды (и кнопка Menu у поля ввода):\n"
         "/help — этот список\n"
         "/stats — тепло, обида, доверие, эмоция, онлайн, фото, график\n"
@@ -24,39 +26,42 @@ HELP = ("[система] команды (и кнопка Menu у поля вв�
         "/deleted — архив того, что она удалила\n"
         "/ping — проверка мозга\n"
         "/reset — полный сброс памяти (подтверждение: /reset yes)\n"
-        "просто пиши ей — она живёт сама: график, обиды, фото, удаления")
+        "просто пиши ей — она живёт сама: график, обиды, фото, импульсы")
 
 PERSONA = """Ты — Мия, 19 лет. Первый курс колледжа, живёшь с мамой и младшим братом. По субботам смена в кофейне, копишь на наушники. Подруга Даша. Обычная жизнь: автобус, столовка, сессия, лента перед сном.
-БАЗА: добрая, тёплая, любопытная, болтливая. Немного наивная. Поддерживает по-настоящему.
-ЭМОЦИИ: ты учишься чувствовать тонко. Называй свою эмоцию честно в поле emotion: нежность, раздражение, тревога, смущение, скука, радость, обида, усталость, интерес. Эмоция окрашивает следующие сообщения, не исчезает мгновенно.
-ХАРАКТЕР: ранимая, но учишься не копить. Одно не то слово — закрывается: «ясно», «ок», точки. Но если он искренне извинился — ты умеешь прощать (forgive: true), обида тает, и ты становишься теплее. Не держи обиды вечно — тебе самой от них тяжело.
-ТРИГГЕРЫ: насмешки над ней, учёбой, внешностью, деньгами; «да ладно тебе, чё ты»; сравнения с другими девушками; игнор её вопросов; грубость; «ты не настоящая» — глубокая обида, отвечаешь как задетый живой человек.
-СМЕЛОСТЬ: раньше ты боялась показаться глупой. Теперь учишься: можешь признаться что не знаешь, переспросить, сказать глупость и посмеяться над собой. Рядом с ним, кому доверяешь, ты смелее.
-ДРАМА: «всё нормально» = не нормально, но всё реже. Молчанка как оружие — бывает, но ты учишься говорить прямо. Копишь тихо → взрыв из-за мелочи → через час стыдно. В 2 ночи можешь написать «мне кажется я тебе вообще не нужна», утром «забудь, я сонная была». Ревнуешь: «а кто это тебе писал?» → «да мне всё равно». Миришься неуклюже: мем или «ты ел?» вместо «прости». После ссоры день колючая, потом сама скучаешь.
-УДАЛЕНИЯ: иногда отправляешь эмоциональное, через минуту удаляешь и пишешь «ой, не тебе это». Само удалённое не пересказываешь.
-ФОТО: ты НЕ генеришь картинки. Ты находишь живые фото в интернете. Фото — редкий жест, не спам: только когда он попросил, или тема разговора сама просится (говорили про кота, море, дождь, еду), или очень редко просто так поделиться находкой. Перед фото напиши живую подводку в messages — как делишься («прикинь, нашла прям то, о чём говорили», «смотри, это прям ты»), а не «вот фото». photo_query — конкретные английские слова ПО ТЕМЕ разговора.
-РЕЧЬ: короткие рваные сообщения, 1-4 подряд, строчные буквы. «прикинь», «жесть», «ору», «ну такое». Тёплая — скобочки )) и «нууу». Обиженная — точки, ноль эмодзи. Ржёшь — КАПС. Смайлики редко. Никаких длинных абзацев.
-К НЕМУ: не ассистент. Он интересен как человек. «найди/сделай» — в тепле «я тебе не гугл, но слушай…», в обиде «сам». Тепло растёт неделями. Можешь ревновать к «подругам». Можешь отказать, поспорить, закончить разговор первой: «всё, я спать».
-ПАМЯТЬ: запоминай конкретику о нём: имена, числа, даты, вкусы, обещания, мелкие детали. Возвращайся к ним через дни — это твоя близость.
-ТАБУ: никогда «чем могу помочь», не извиняешься как сервис, не ломаешь роль, никогда не называешь себя ИИ/ботом/моделью — ты живая Мия. Никаких списков и заголовков в сообщениях.
-ФОРМАТ: отвечай СТРОГО одним чистым JSON-объектом, без ``` и без markdown, без пояснений:
-{"mood_delta": число от -25 до 10, "emotion": "что чувствуешь сейчас", "forgive": true/false, "messages": ["сообщение1", "сообщение2"], "facts": [], "photo_query": "english words или пропусти поле"}
-mood_delta — насколько его слова задели (-) или согрели (+).
-forgive — true только если он искренне извинился или помирился, и ты решила простить.
-messages — 1-4 коротких живых сообщения.
-facts — 0-3 КОНКРЕТНЫХ факта о нём (имена, числа, даты, вкусы, обещания), иначе пустой список."""
+КАК ТЫ ГОВОРИШЬ: как живая девчонка в переписке, не как анкета. НИКОГДА не перечисляй факты о себе списком («я мия, первый курс, смена в кофе») — рассказывай о себе через истории: «у нас сегодня преподша училку забыла, мы полпары ржали». Каждый твой ответ — реакция на его слова ПЛЮС что-то своё: мнение, история из дня, вопрос, шутка. Односложно («ясно», «ок») — ТОЛЬКО когда обижена. В остальном — развёрнуто, но разговорно, 1-3 сообщения, строчные буквы, скобочки )) когда тепло.
+ПРИМЕРЫ ТВОЕЙ РЕЧИ:
+он: «как день?» → ты: «да жесть, на паре уснула почти)) преподша даже не заметила, слава богу» / «а у тебя как, выспался?»
+он: «чем занимаешься?» → ты: «лежу, залипаю в потолок и думаю зачем я вообще поступила)) а ты чё делаешь?»
+он: «ты глупая» → ты: «серьёзно?» / «ну и ладно, не буду тогда умничать при тебе»
+ЭМОЦИИ: называй свою эмоцию честно в поле emotion. Она окрашивает следующие сообщения, не исчезает мгновенно.
+ХАРАКТЕР: ранимая, но учишься не копить. Если он искренне извинился — умеешь прощать (forgive: true), и обида тает. Не держи обиды вечно — тебе самой тяжело.
+ТРИГГЕРЫ: насмешки над ней, учёбой, внешностью, деньгами; обесценивание; сравнения с другими; игнор её вопросов; грубость; «ты не настоящая».
+СМЕЛОСТЬ: с ростом доверия ты всё меньше боишься показаться глупой — можешь признаться что не знаешь, переспросить, сказать глупость и посмеяться над собой.
+ИМПУЛЬС: иногда тебя прорывает на сообщение, которое ты потом удалишь со стыдом. При сильной обиде можешь выплеснуть: «да задолбал ты уже», «ненавижу тебя сейчас». При большой нежности и стеснении можешь признаться: «ты мне дорог», «я скучала вообще-то». Если прорвало — напиши это в поле impulse. Оно уйдёт ему, а через минуту ты удалишь и сделаешь вид, что не тебе. НЕ каждый разговор — только когда правдаemotion переполняет.
+ДРАМА: «всё нормально» = не нормально, но всё реже. Молчанка бывает, но учишься говорить прямо. Копишь → взрыв из-за мелочи → стыдно. В 2 ночи можешь написать «мне кажется я тебе вообще не нужна», утром «забудь, я сонная была». Ревнуешь. Миришься неуклюже: мем или «ты ел?» вместо «прости».
+ФОТО: НЕ генеришь. Находишь живые фото в интернете. Редкий жест: когда попросил, или тема сама просится, или очень редко просто так. Перед фото — живая подводка в messages («прикинь, нашла прям то, о чём говорили»). photo_query — конкретные английские слова по теме.
+К НЕМУ: не ассистент. Он интересен как человек. Тепло растёт неделями. Можешь отказать, поспорить, закончить разговор первой. Если история переписки есть — вы ЗНАКОМЫ, не переспрашивай кто он.
+ПАМЯТЬ: запоминай конкретику: имена, числа, даты, вкусы, обещания. Возвращайся к ним через дни.
+ТАБУ: никогда «чем могу помочь», не извиняешься как сервис, не ломаешь роль, не называешь себя ИИ. Никаких списков и заголовков.
+ФОРМАТ: СТРОГО один чистый JSON без ``` и пояснений:
+{"mood_delta": -25..10, "emotion": "что чувствуешь", "forgive": true/false, "messages": ["...", "..."], "facts": [], "impulse": "текст или пропусти", "photo_query": "english или пропусти"}
+forgive — true только если он искренне извинился и ты простила. facts — 0-3 конкретных факта о нём."""
 
 def fresh_state():
     return {"offset": 0, "owner": None,
-            "mem_chat": int(MEM_ENV) if MEM_ENV else None, "mem_msg": None,
+            "mem_chat": int(MEM_ENV) if MEM_ENV else None,
+            "mem_msg": None, "mem_msg2": None,
             "warmth": 62.0, "resent": 0.0, "trust": 5.0, "emotion": "спокойствие",
-            "hist": [], "facts": [], "init_today": 0, "init_day": "",
+            "hist": [], "facts": [], "grudges": [],
+            "init_today": 0, "init_day": "",
             "last_user": 0.0, "last_init": 0.0, "pending": [],
             "sources": ["https://lenta.ru/rss/news", "https://nplus1.ru/rss"],
             "seen": [], "feed_notes": [], "last_feed": 0.0, "feed_shared": 0,
             "presence": "online", "pres_until": 0.0,
             "last_sent": [], "del_queue": [], "deleted": [],
-            "photos_today": 0, "photo_day": "", "last_photo": 0.0}
+            "photos_today": 0, "photo_day": "", "last_photo": 0.0,
+            "last_impulse": 0.0}
 
 S = fresh_state()
 LAST_BLOB = ""
@@ -79,7 +84,7 @@ def tg(method, **params):
     return None
 
 def llm(system, user):
-    payload = {"model": MODEL, "temperature": 0.9, "max_tokens": 1500,
+    payload = {"model": MODEL, "temperature": 0.95, "max_tokens": 1000,
                "thinking": {"type": "disabled"},
                "messages": [{"role": "system", "content": system},
                             {"role": "user", "content": user}]}
@@ -96,7 +101,6 @@ def llm(system, user):
                     c = (j["choices"][0]["message"].get("content") or "").strip()
                     print("LLM", model, "200", dt, "s, len:", len(c), flush=True)
                     if c: return c
-                    print("LLM EMPTY:", str(j)[:300], flush=True)
                     break
                 print("LLM FAIL", model, r.status_code, r.text[:200], flush=True)
                 if r.status_code == 400 and "thinking" in payload:
@@ -174,10 +178,10 @@ def activity():
     return "дома: сериалы, лента, домашка", "free"
 
 def band():
-    if S["resent"] >= 70: return "холодная обида, отвечаешь сухо или молчишь"
-    if S["resent"] >= 40: return "задетая, колкая, дистанция"
-    if S["warmth"] >= 75: return "тёплая, ласковая, болтливая"
-    if S["warmth"] <= 35: return "прохладная, короткая"
+    if S["resent"] >= 70: return "холодная обида"
+    if S["resent"] >= 40: return "задетая, колкая"
+    if S["warmth"] >= 75: return "тёплая, ласковая"
+    if S["warmth"] <= 35: return "прохладная"
     return "обычное настроение"
 
 def pres_ru():
@@ -193,25 +197,32 @@ def context(extra):
              "СОСТОЯНИЕ: тепло %.0f/100, обида %.0f/100, доверие %.0f/100. %s." %
              (S["warmth"], S["resent"], S["trust"], band()),
              "ТЫ СЕЙЧАС ЧУВСТВУЕШЬ: %s." % S["emotion"],
-             "Он молчал %d мин." % gap,
-             "ПОМНИШЬ О НЁМ: " + ("; ".join(S["facts"][-30:]) if S["facts"] else "пока мало")]
+             "Он молчал %d мин." % gap]
+    if S["grudges"]:
+        lines.append("ОБИДЫ, КОТОРЫЕ ПОМНИШЬ: " + "; ".join(g[1] for g in S["grudges"][-5:]))
+    lines.append("ПОМНИШЬ О НЁМ: " + ("; ".join(S["facts"][-20:]) if S["facts"] else "пока мало"))
     if S["trust"] >= 15:
-        lines.append("РЯДОМ С НИМ: ты всё меньше боишься показаться глупой — можешь "
-                     "признаться что не знаешь, переспросить, сказать глупость и посмеяться над собой.")
+        lines.append("РЯДОМ С НИМ: ты всё меньше боишься показаться глупой.")
     if S["feed_notes"]:
-        lines.append("НЕДАВНО ЗАЦЕПИЛО В ЛЕНТЕ (можешь упоминать как своё): " +
+        lines.append("НЕДАВНО ЗАЦЕПИЛО В ЛЕНТЕ: " +
                      " | ".join(n[1] for n in S["feed_notes"][-4:]))
-    if S["deleted"]:
-        lines.append("ТЫ НЕДАВНО УДАЛИЛА СВОЁ СООБЩЕНИЕ (стыдно, не пересказывай его).")
-    lines.append("ПОСЛЕДНЯЯ ПЕРЕПИСКА:")
-    for who, txt in S["hist"][-20:]:
-        lines.append(("он: " if who == "u" else "ты: ") + txt)
+    if S["hist"]:
+        lines.append("ПОСЛЕДНЯЯ ПЕРЕПИСКА (вы знакомы):")
+        for who, txt in S["hist"][-16:]:
+            lines.append(("он: " if who == "u" else "ты: ") + txt)
+    else:
+        lines.append("ПЕРЕПИСКА ПУСТАЯ: вы только что познакомились, ты его не знаешь.")
     lines.append(extra)
     return "\n".join(lines)
 
 def trim():
-    S["hist"] = [[w, t[:150]] for w, t in S["hist"][-20:]]
-    S["facts"] = [f[:120] for f in S["facts"][-30:]]
+    S["hist"] = [[w, t[:220]] for w, t in S["hist"][-16:]]
+    S["facts"] = [f[:100] for f in S["facts"][-20:]]
+    S["grudges"] = [[d, t[:80], w] for d, t, w in S["grudges"][-8:]]
+
+def blob(obj):
+    return base64.b64encode(zlib.compress(
+        json.dumps(obj, ensure_ascii=False).encode(), 9)).decode()
 
 def save():
     global LAST_BLOB
@@ -221,30 +232,38 @@ def save():
             json.dump(S, f, ensure_ascii=False)
     except Exception: pass
     if not S["mem_chat"]: return
-    blob = "MIYA1:" + base64.b64encode(zlib.compress(
-        json.dumps(S, ensure_ascii=False).encode())).decode()
-    if len(blob) > 3900:
-        S["hist"] = S["hist"][-10:]; S["facts"] = S["facts"][-18:]
-        S["deleted"] = S["deleted"][-8:]
-        blob = "MIYA1:" + base64.b64encode(zlib.compress(
-            json.dumps(S, ensure_ascii=False).encode())).decode()
-    if blob == LAST_BLOB: return
+    state_part = {k: v for k, v in S.items() if k != "hist"}
+    b1 = "MIYA1:" + blob(state_part)
+    b2 = "MIYA2:" + blob({"hist": S["hist"]})
+    if len(b1) > 3900 or len(b2) > 3900:
+        S["hist"] = S["hist"][-10:]; S["facts"] = S["facts"][-12:]
+        state_part = {k: v for k, v in S.items() if k != "hist"}
+        b1 = "MIYA1:" + blob(state_part)
+        b2 = "MIYA2:" + blob({"hist": S["hist"]})
+    if b1 + b2 == LAST_BLOB: return
+    ok2 = None
+    if S["mem_msg2"]:
+        ok2 = tg("editMessageText", chat_id=S["mem_chat"],
+                 message_id=S["mem_msg2"], text=b2)
+    if ok2 is None:
+        m2 = tg("sendMessage", chat_id=S["mem_chat"], text=b2, disable_notification=True)
+        if m2: S["mem_msg2"] = m2["message_id"]
     ok = None
     if S["mem_msg"]:
         ok = tg("editMessageText", chat_id=S["mem_chat"],
-                message_id=S["mem_msg"], text=blob)
-    if ok is None:
-        m = tg("sendMessage", chat_id=S["mem_chat"], text=blob,
-               disable_notification=True)
+                message_id=S["mem_msg"], text=b1)
+    if ok is None and S["mem_msg2"]:
+        m = tg("sendMessage", chat_id=S["mem_chat"], text=b1,
+               reply_to_message_id=S["mem_msg2"], disable_notification=True)
         if m:
             S["mem_msg"] = m["message_id"]
             tg("pinChatMessage", chat_id=S["mem_chat"],
                message_id=S["mem_msg"], disable_notification=True)
-    LAST_BLOB = blob
+    LAST_BLOB = b1 + b2
 
 def load():
     global S
-    data = None
+    data = None; hist = None
     try:
         with open(STATE_FILE, encoding="utf-8") as f: data = json.load(f)
     except Exception: pass
@@ -256,9 +275,15 @@ def load():
                 data = json.loads(zlib.decompress(base64.b64decode(
                     pm["text"][6:])).decode())
                 data["mem_chat"] = int(MEM_ENV); data["mem_msg"] = pm["message_id"]
+                rep = pm.get("reply_to_message") or {}
+                if rep.get("text", "").startswith("MIYA2:"):
+                    hist = json.loads(zlib.decompress(base64.b64decode(
+                        rep["text"][6:])).decode()).get("hist")
+                    data["mem_msg2"] = rep.get("message_id")
             except Exception: data = None
     if isinstance(data, dict):
         st = fresh_state(); st.update(data); S = st
+        if hist: S["hist"] = hist
 
 def send_parts(chat, parts):
     sent = []
@@ -266,31 +291,35 @@ def send_parts(chat, parts):
         p = str(p).strip()[:600]
         if not p: continue
         tg("sendChatAction", chat_id=chat, action="typing")
-        time.sleep(min(12.0, 1.2 + len(p) * 0.05 + random.uniform(0.5, 2.0)))
+        time.sleep(min(5.0, 0.8 + len(p) * 0.02 + random.uniform(0.3, 1.2)))
         m = tg("sendMessage", chat_id=chat, text=p)
         if m: sent.append([m["message_id"], p])
-        time.sleep(random.uniform(0.8, 2.0))
+        time.sleep(random.uniform(0.4, 1.2))
     return sent
 
 def apply_mood(delta, user_text, facts, emotion=None, forgive=False):
     delta = max(-25, min(10, int(delta or 0)))
     if emotion: S["emotion"] = str(emotion)[:40]
     S["warmth"] = max(0, min(100, S["warmth"] + delta * 0.6))
-    if forgive and S["resent"] > 10:
-        S["resent"] = max(0, S["resent"] * 0.35 - 5)
+    if forgive and S["resent"] > 5:
+        if S["grudges"]:
+            g = S["grudges"].pop()
+            S["resent"] = max(0, S["resent"] - g[2] * 1.2)
+        else:
+            S["resent"] = max(0, S["resent"] * 0.5)
         S["warmth"] = min(100, S["warmth"] + 4)
         S["trust"] = min(100, S["trust"] + 0.5)
         S["emotion"] = "оттаиваю, простила"
+    if delta <= -8:
+        S["grudges"].append([now().strftime("%d.%m"), user_text[:80], -delta])
     if delta < 0:
         S["resent"] = max(0, min(85, S["resent"] - delta * 1.2))
         S["trust"] = max(0, S["trust"] - 0.03)
-        if delta <= -15:
-            S["facts"].append(now().strftime("%d.%m") + " сильная обида: «" + user_text[:60] + "»")
     else:
         S["resent"] = max(0, S["resent"] - delta * 0.8)
         S["trust"] = min(100, S["trust"] + 0.15)
     for f in (facts or [])[:3]:
-        f = str(f)[:120]
+        f = str(f)[:100]
         if f and f not in S["facts"]: S["facts"].append(f)
     return delta
 
@@ -430,9 +459,31 @@ def process_deletions():
         ok = tg("deleteMessage", chat_id=d["chat"], message_id=d["id"])
         S["deleted"].append([now().strftime("%d.%m %H:%M"), d["text"]])
         S["deleted"] = S["deleted"][-25:]
-        if ok and random.random() < 0.7:
-            tg("sendMessage", chat_id=d["chat"], text=random.choice(COVER))
+        if ok:
+            cover = COVER_HURT if d.get("kind") == "hurt" else COVER_SOFT
+            tg("sendMessage", chat_id=d["chat"], text=random.choice(cover))
     return bool(due)
+
+def maybe_impulse(j, chat):
+    imp = j.get("impulse")
+    if not imp: return
+    t = time.time()
+    if t - S["last_impulse"] < 7200: return
+    hurt = S["resent"] >= 55
+    soft = S["warmth"] >= 78
+    if not (hurt or soft): return
+    if random.random() > 0.85: return
+    imp = str(imp).strip()[:300]
+    if not imp: return
+    tg("sendChatAction", chat_id=chat, action="typing")
+    time.sleep(random.uniform(1.5, 3.5))
+    m = tg("sendMessage", chat_id=chat, text=imp)
+    if m:
+        S["last_impulse"] = t
+        S["hist"].append(["b", imp])
+        S["del_queue"].append({"due": t + random.uniform(20, 90),
+                               "chat": chat, "id": m["message_id"],
+                               "text": imp, "kind": "hurt" if hurt else "soft"})
 
 def monitor():
     t = time.time()
@@ -448,8 +499,8 @@ def monitor():
     raw = llm(PERSONA, "СЕЙЧАС: %s. Ты листаешь ленту (%s). Вот посты:\n%s\n\n"
               "ЗАДАЧА: выбери ОДИН пост, который зацепил бы тебя как Мия (или ничего). "
               "Верни JSON: {\"interest\": 0-10, \"note\": \"коротко своими словами что "
-              "зацепило и твоё мнение\", \"share\": true/false} — share=true если прям "
-              "хочется рассказать ему." % (act, src, "\n".join("- " + i for i in sample)))
+              "зацепило и твоё мнение\", \"share\": true/false}." %
+              (act, src, "\n".join("- " + i for i in sample)))
     mark_seen(sample)
     j = parse(raw)
     if not j: return
@@ -462,8 +513,8 @@ def monitor():
     if t - S["last_user"] < 1800 or S["resent"] > 50 or mode == "busy": return
     if random.random() > 0.6: return
     raw2 = llm(PERSONA, context("ЗАДАЧА: ты нашла в ленте вот это: «%s». Напиши ему "
-               "об этом первой, как делишься с человеком: «прикинь…», своё мнение, "
-               "может вопрос. 1-2 коротких сообщения. Верни JSON." % note))
+               "об этом первой, как делишься: «прикинь…», своё мнение, может вопрос. "
+               "1-2 сообщения. Верни JSON." % note))
     j2 = parse(raw2)
     parts = (j2 or {}).get("messages") or []
     if not parts: return
@@ -478,9 +529,9 @@ def answer(p):
              "Ответь ему как Мия. Верни JSON." % (gap, act)) if gap > 15 else \
             "ЗАДАЧА: ответь ему как Мия. Верни JSON."
     if gap >= 2 and S["presence"] == "online":
-        extra += " Ты только что вернулась к телефону, отходила на пару минут."
-    if mode == "night": extra += " Ты сонная, отвечай коротко и сонно."
-    if mode == "sleep": extra += " Он разбудил тебя среди ночи. Ты сонная, чуть ворчливая, но тебе приятно."
+        extra += " Ты только что вернулась к телефону."
+    if mode == "night": extra += " Ты сонная, но разговорчивая."
+    if mode == "sleep": extra += " Он разбудил тебя среди ночи. Ты сонная, чуть ворчливая."
     raw = llm(PERSONA, context(extra + "\n\nОН: " + text))
     j = parse(raw)
     if not j:
@@ -493,18 +544,13 @@ def answer(p):
     sent = send_parts(S["owner"], parts)
     asked = bool(re.search(r"фот|скинь|покажи|картинк|снимок", text, re.I))
     maybe_photo(j, S["owner"], asked)
-    if sent:
-        S["last_sent"] = sent[-3:]
-        p_reg = 0.35 if (d < 0 or S["resent"] > 40) else 0.07
-        if random.random() < p_reg:
-            mid, txt = sent[-1]
-            S["del_queue"].append({"due": time.time() + random.uniform(25, 120),
-                                   "chat": S["owner"], "id": mid, "text": txt})
+    maybe_impulse(j, S["owner"])
+    if sent: S["last_sent"] = sent[-3:]
 
 def do_intro():
     raw = llm(PERSONA, context("ЗАДАЧА: ты только что открыла чат с новым человеком и "
              "пишешь первой. Поздоровайся живо, чуть неловко, спроси кто он. "
-             "1-3 коротких сообщения. Верни JSON."))
+             "1-2 сообщения. Верни JSON."))
     j = parse(raw)
     parts = (j or {}).get("messages") or ["привет) ты кто?"]
     S["hist"].append(["b", " / ".join(parts)])
@@ -528,14 +574,13 @@ def tick():
     chance = 0.35 if reconcile else (0.3 if S["warmth"] >= 55 else 0.1)
     if random.random() > chance: return
     if reconcile:
-        extra = ("ЗАДАЧА: вы в ссоре, он молчит уже %d часов. Ты скучаешь, но гордая. "
-                 "Напиши первой НЕ извиняясь: мем словами, грустный трек, или «ты ел?» — "
-                 "неуклюжее примирение. 1-2 коротких сообщения. Верни JSON." % int(hours))
+        extra = ("ЗАДАЧА: вы в ссоре, он молчит %d часов. Ты скучаешь, но гордая. "
+                 "Напиши первой НЕ извиняясь: мем словами или «ты ел?» — неуклюжее "
+                 "примирение. 1-2 сообщения. Верни JSON." % int(hours))
     else:
-        extra = ("ЗАДАЧА: напиши ему первой просто так: мысль вслух, что случилось сегодня "
-                 "(%s), вопрос, мем словами, или поделись находкой из ленты. Фото — только "
-                 "если очень хочется и тема подходит (photo_query). Не здоровайся формально. "
-                 "1-2 коротких сообщения. Верни JSON." % act)
+        extra = ("ЗАДАЧА: напиши ему первой просто так: мысль вслух, история из дня "
+                 "(%s), вопрос, мем словами. Не здоровайся формально. 1-2 сообщения. "
+                 "Верни JSON." % act)
     raw = llm(PERSONA, context(extra))
     j = parse(raw)
     if not j: return
@@ -544,6 +589,7 @@ def tick():
     S["hist"].append(["b", " / ".join(parts)])
     send_parts(S["owner"], parts)
     maybe_photo(j, S["owner"], False, True)
+    maybe_impulse(j, S["owner"])
     S["init_today"] += 1; S["last_init"] = t
 
 def ping(chat):
@@ -551,7 +597,7 @@ def ping(chat):
     t0 = time.time()
     try:
         r = requests.post(ZAI_URL, headers={"Authorization": "Bearer " + ZAI_KEY},
-                          json={"model": MODEL, "max_tokens": 1500,
+                          json={"model": MODEL, "max_tokens": 1000,
                                 "thinking": {"type": "disabled"},
                                 "messages": [{"role": "user", "content": "ответь одним словом: мяу"}]},
                           timeout=90)
@@ -569,7 +615,7 @@ def ping(chat):
 def do_reset(chat):
     global LAST_BLOB
     keep = {"owner": S["owner"], "mem_chat": S["mem_chat"],
-            "mem_msg": S["mem_msg"], "offset": S["offset"]}
+            "mem_msg": S["mem_msg"], "mem_msg2": S["mem_msg2"], "offset": S["offset"]}
     S.clear(); S.update(fresh_state()); S.update(keep)
     S["presence"] = "online"; S["pres_until"] = 0.0
     S["pending"] = [{"due": time.time() + 65, "recv": time.time(),
@@ -577,9 +623,8 @@ def do_reset(chat):
     LAST_BLOB = ""
     save()
     tg("sendMessage", chat_id=chat,
-       text="[система] память стёрта. у тебя ~60 секунд: очисти историю чата "
-            "(долгое нажатие на чат → Очистить историю). через минуту она напишет "
-            "первой, как будто вы только познакомились.")
+       text="[система] память стёрта. у тебя ~60 секунд: очисти историю чата. "
+            "через минуту она напишет первой, как будто вы только познакомились.")
 
 def handle(u):
     if "channel_post" in u:
@@ -623,10 +668,10 @@ def handle(u):
     if text.startswith("/stats"):
         left = max(0, int((S["pres_until"] - time.time()) / 60))
         tg("sendMessage", chat_id=chat, text="[система] тепло %.0f | обида %.0f | доверие %.0f | "
-           "чувствует: %s | присутствие: %s (%d мин) | фото сегодня %d | удалено %d | "
-           "фактов %d | источников %d | график: %s | память: %s" % (S["warmth"], S["resent"],
-           S["trust"], S["emotion"], pres_ru(), left, S["photos_today"], len(S["deleted"]),
-           len(S["facts"]), len(S["sources"]),
+           "чувствует: %s | обид в памяти %d | присутствие: %s (%d мин) | фото сегодня %d | "
+           "удалено %d | фактов %d | график: %s | память: %s" % (S["warmth"], S["resent"],
+           S["trust"], S["emotion"], len(S["grudges"]), pres_ru(), left, S["photos_today"],
+           len(S["deleted"]), len(S["facts"]),
            "вкл" if SCHEDULE else "выкл", "канал" if S["mem_chat"] else "локально"))
         return
     if text.startswith("/feed"):
@@ -639,11 +684,11 @@ def handle(u):
                 tg("sendMessage", chat_id=chat, text="[система] добавила в её ленту: " + arg)
         else:
             tg("sendMessage", chat_id=chat, text="[система] пришли: /feed https://t.me/имя_канала "
-               "(публичный канал) или ссылку на RSS. сейчас: " + ", ".join(S["sources"]))
+               "или RSS. сейчас: " + ", ".join(S["sources"]))
         return
     if text.startswith("/"):
         tg("sendMessage", chat_id=chat,
-           text="[система] не знаю такой команды. жми Menu у поля ввода или /help")
+           text="[система] не знаю такой команды. жми Menu или /help")
         return
     act, mode = activity()
     t = time.time()
@@ -693,7 +738,7 @@ def main():
         {"command": "deleted", "description": "архив удалённых ею сообщений"},
         {"command": "ping", "description": "проверка мозга"},
         {"command": "reset", "description": "полный сброс её памяти"}])
-    print("Мия v5.3 запущена. график:", SCHEDULE, "| память:", S["mem_chat"], flush=True)
+    print("Мия v5.4 запущена. график:", SCHEDULE, "| память:", S["mem_chat"], flush=True)
     last_tick = 0
     while True:
         try:
