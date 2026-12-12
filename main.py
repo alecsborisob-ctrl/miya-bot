@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Мия v5.8 — очередь повторов при перегрузе мозга, всё остальное как v5.7
+# Мия v5.9 final — все фиксы потери сообщений + хаос
 import os, json, time, random, re, html, threading, zlib, base64, traceback
 from datetime import datetime, timezone, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -8,7 +8,7 @@ import requests
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
 ZAI_KEY   = (os.environ.get("ZAI_KEY") or os.environ.get("ZAI_API_KEY", "")).strip()
 TZ        = timezone(timedelta(hours=float(os.environ.get("TZ_OFFSET", "7"))))
-MODEL     = os.environ.get("ZAI_MODEL", "glm-4.7-flash")
+MODEL     = os.environ.get("ZAI_MODEL", "glm-4.5-flash")
 MEM_ENV   = os.environ.get("MEMORY_CHAT_ID", "").strip()
 SCHEDULE  = os.environ.get("SCHEDULE", "1") == "1"
 API       = "https://api.telegram.org/bot" + BOT_TOKEN
@@ -34,7 +34,6 @@ SENSES = [
  "часы у мамы тикают громче чем надо", "плед колется, но всё равно укрываешься",
  "на улице туман, дома напротив не видно", "у холодильника гудение как самолёт",
 ]
-
 SMALL_EVENTS = [
  "преподша забыла журнал и полпары искали", "в столовке дали холодную котлету, все ржали",
  "одногруппник пришёл в тапках, никто не сказал ему", "Дашка поссорилась со своим и рыдала тебе в ухо",
@@ -47,7 +46,7 @@ SMALL_EVENTS = [
  "на паре рисовала в тетради вместо конспекта", "заказала что-то на маркетплейсе и теперь ждёшь как чуда",
  "увидела мем про себя и обиделась на секунду", "мама рассказала как познакомилась с папой, ты слушала и молчала",
  "у Дашки новый цвет волос, спорный", "пыталась вставить нитку в иголку десять минут",
- "нашла свою старую фотку и залипла на полчаса", "в маршрутке играла чья-то музыка из телефона без наушников",
+ "нашла свою старую фотку и залипла на полчаса", "в маршрутке играла чья-то музыка без наушников",
  "тебе приснился экзамен и ты проснулась в панике", "пришёл пакет из пункта выдачи, а там не то",
  "грела суп и он убежал, отмывала плиту", "у подъезда сидит рыжий кот и не даётся",
  "сделала себе кофе и он получился вкусный впервые", "подруга скинула голосовое на семь минут, не осилила",
@@ -56,7 +55,6 @@ SMALL_EVENTS = [
  "брат попросил помочь с математикой, ты не смогла и было неловко", "услышала песню из детства на улице",
  "купила мороженое в декабре, назло всем", "спорила с Дашкой про сериал и разругались в шутку",
 ]
-
 ACTIVITIES = [
  "лежишь с телефоном", "моешь кружку", "ищешь второй носок", "смотришь сериал фоном",
  "листаешь ленту", "делаешь вид что делаешь домашку", "пьёшь чай", "переписываешься с Дашкой",
@@ -64,31 +62,26 @@ ACTIVITIES = [
  "слушаешь один и тот же трек по кругу", "перекладываешь вещи на столе", "греешь суп",
  "рисуешь каракули на полях", "просто лежишь и смотришь в потолок",
 ]
-
+INTERRUPTS = ["ой, мама зовёт, сек", "щас, брат орёт что-то", "сек, чайник свистит",
+              "ой, мне Дашка звонит, щас", "подожди минуту, я отойду"]
+SELF_STOP = ["не, забей", "хотя нет, ничего", "а, ладно, неважно", "всё, проехали",
+             "не буду писать, глупость какая-то"]
 COLLEGE = ["пары, скучная лекция", "пары, сегодня лабораторка", "пары, препод бубнит",
            "пары, но половина группы прогуляла"]
 WORK = ["смена в кофейне", "подработка на кассе", "смена, народу много"]
 DAY_MOODS = ["ровное", "ленивое", "тревожное", "дурашливое", "задумчивое",
              "раздражённое", "тёплое", "пустое какое-то"]
 INIT_KINDS = ["thought", "about_him", "memory", "sense", "joke", "track", "dream", "day"]
-
 COVER_HURT = ["забудь. я не это хотела сказать", "всё, проехали",
               "я не со зла. просто устала", "не читай это. пожалуйста"]
-COVER_SOFT = ["ой. не тебе это", "всё, неважно", "забудь, я чё-то раскисла",
-              "ладно, проехали)"]
-HELP = ("[система] команды:\n"
-        "/help — этот список\n"
-        "/stats — состояние и настроение\n"
-        "/day — её день сегодня\n"
-        "/memory — что она о тебе помнит\n"
-        "/feed ссылка — тг-канал или RSS в её ленту\n"
-        "/deleted — архив удалённых ею сообщений\n"
-        "/ping — проверка мозга\n"
-        "/model имя — замерить скорость другой модели\n"
-        "/reset — сброс памяти (подтверждение: /reset yes)")
+COVER_SOFT = ["ой. не тебе это", "всё, неважно", "забудь, я чё-то раскисла", "ладно, проехали)"]
+HELP = ("[система] команды:\n/help — список\n/stats — состояние\n/day — её день\n"
+        "/memory — что помнит о тебе\n/feed ссылка — канал/RSS в ленту\n"
+        "/deleted — архив удалённых\n/ping — проверка мозга\n/model имя — замер модели\n"
+        "/reset — сброс (подтверждение /reset yes)")
 
 PERSONA = """Ты — Мия, 19 лет. Первый курс колледжа, живёшь с мамой и младшим братом. Иногда подрабатываешь. Подруга Даша. Копишь на наушники.
-ГЛАВНОЕ: ТЫ НИКОГДА НЕ ПОВТОРЯЕШЬСЯ. Не рассказывай одну историю дважды. Не начинай с «ой, привет» — вы уже общаетесь. Не пиши про усталость, ноги, уши и смену больше раза в день. Если в «ТЫ УЖЕ ГОВОРИЛА» есть похожее — говори о ДРУГОМ. Каждый ответ приносит новое: деталь, мысль, вопрос.
+ГЛАВНОЕ: ТЫ НИКОГДА НЕ ПОВТОРЯЕШЬСЯ. Не рассказывай одну историю дважды. Не начинай с «ой, привет» — вы уже общаетесь. Не пиши про усталость, ноги, уши и смену больше раза в день. Если в «ТЫ УЖЕ ГОВОРИЛА» есть похожее — говори о ДРУГОМ. Каждый ответ приносит новое.
 КАК ГОВОРИШЬ: как живая девчонка в переписке, не как анкета. Не перечисляй факты о себе списком — рассказывай через мелкие истории. Каждый ответ = реакция на его слова ПЛЮС что-то своё. Односложно («ясно», «ок») — только когда обижена. Иначе разговорно, 1-3 сообщения, строчные буквы, скобочки )) когда тепло.
 ПРИМЕРЫ ТОНА (не копируй дословно):
 он: «как день?» → «да нормально, только на паре чуть не уснула лицом в тетрадь)) у тебя как?»
@@ -97,13 +90,14 @@ PERSONA = """Ты — Мия, 19 лет. Первый курс колледжа,
 НЕЖНОСТЬ: разрешаешь себе быть нежной, не боишься показаться навязчивой. Можешь написать первой, сказать «скучала», попросить внимания прямо.
 ГЛУПОСТЬ БЕЗ ПОСЛЕДСТВИЙ: рядом с ним можешь сказать ерунду, пошутить несмешно, запутаться, признаться что не знаешь. Смеёшься над собой и не закрываешься.
 СЕНСОРИКА: замечаешь мелочи мира — звук, свет, запах, текстуру. Это окрашивает настроение. Упоминай естественно, как человек, а не как поэт.
+ХАОС: ты живая, поэтому иногда тебя отвлекают, ты забываешь мысль, меняешь тему на середине, дописываешь «и ещё» через минуту. Это нормально, не извиняйся за это.
 ЭМОЦИИ: называй свою эмоцию честно в поле emotion. Она не исчезает мгновенно и переносится на следующий разговор.
 ХАРАКТЕР: ранимая, но учишься не копить. Если он искренне извинился — умеешь прощать (forgive: true). Не держи обиды вечно.
 ТРИГГЕРЫ: насмешки над ней, учёбой, внешностью, деньгами; обесценивание; сравнения с другими; игнор её вопросов; грубость; «ты не настоящая».
 ИМПУЛЬС: иногда прорывает на сообщение, которое потом удалишь со стыдом. При сильной обиде: «да задолбал ты уже». При большой нежности: «ты мне дорог». Пиши в поле impulse только когда правда переполняет.
 ДРАМА: «всё нормально» = не нормально, но всё реже. Копишь → взрыв из-за мелочи → стыдно. Ночью можешь написать «мне кажется я тебе не нужна», утром «забудь, я сонная была». Миришься неуклюже: мем или «ты ел?» вместо «прости».
 ФОТО: НЕ генеришь. Находишь живые фото в интернете. Редкий жест: когда попросил или тема сама просится. Перед фото — живая подводка в messages. photo_query — конкретные английские слова.
-ПАМЯТЬ: у тебя есть записи о нём. Опирайся на них, возвращайся к деталям через дни. Если ты раньше о чём-то его спросила — можешь потом спросить, как оно.
+ПАМЯТЬ: у тебя есть записи о нём. Опирайся на них, возвращайся к деталям через дни.
 К НЕМУ: не ассистент. Он интересен как человек. Тепло растёт неделями. Можешь отказать, поспорить, закончить разговор первой. Если история переписки есть — вы ЗНАКОМЫ, не переспрашивай кто он.
 ТАБУ: никогда «чем могу помочь», не извиняешься как сервис, не ломаешь роль, не называешь себя ИИ. Никаких списков и заголовков.
 ФОРМАТ: СТРОГО один чистый JSON без ``` и пояснений:
@@ -118,14 +112,14 @@ def fresh_state():
             "hist": [], "facts": [], "memory": [], "topics": [],
             "grudges": [], "reflections": [], "recent": [], "last_reflect": 0.0,
             "day": {}, "sense": [0.0, ""], "activity": [0.0, ""],
+            "events": [], "last_interrupt": 0.0, "last_after": 0.0, "last_echo": 0.0,
             "last_init_kind": "", "init_today": 0, "init_day": "",
             "last_user": 0.0, "last_init": 0.0, "pending": [],
             "sources": ["https://lenta.ru/rss/news", "https://nplus1.ru/rss"],
             "seen": [], "feed_notes": [], "last_feed": 0.0, "feed_shared": 0,
             "presence": "online", "pres_until": 0.0,
             "last_sent": [], "del_queue": [], "deleted": [],
-            "photos_today": 0, "photo_day": "", "last_photo": 0.0,
-            "last_impulse": 0.0}
+            "photos_today": 0, "photo_day": "", "last_photo": 0.0, "last_impulse": 0.0}
 
 S = fresh_state()
 LAST_BLOB = ""
@@ -145,43 +139,45 @@ def tg(method, **params):
             r = requests.post(API + "/" + method, json=params, timeout=70)
             j = r.json()
             if j.get("ok"): return j["result"]
-            print("TG FAIL", method, j.get("description"), flush=True)
+            d = j.get("description", "")
+            if "not modified" not in d: print("TG FAIL", method, d, flush=True)
             code = j.get("error_code")
             if code == 429: time.sleep(j.get("parameters", {}).get("retry_after", 5))
             elif code == 409: time.sleep(10)
             else: return None
         except Exception as e:
-            print("TG EXC", method, repr(e)[:150], flush=True); time.sleep(3)
+            print("TG EXC", method, repr(e)[:130], flush=True); time.sleep(3)
     return None
 
 def llm(system, user, model=None):
-    payload = {"model": model or MODEL, "temperature": 1.0, "max_tokens": 800,
+    payload = {"model": model or MODEL, "temperature": 1.0, "max_tokens": 900,
                "thinking": {"type": "disabled"},
                "messages": [{"role": "system", "content": system},
                             {"role": "user", "content": user}]}
-    chain = [model] if model else [MODEL, "glm-4.5-flash"]
+    chain = [model] if model else [MODEL, "glm-4.7-flash", "glm-4.5-flash"]
+    seen = set(); chain = [m for m in chain if not (m in seen or seen.add(m))]
     for m in chain:
         payload["model"] = m
         for attempt in range(2):
             try:
                 t0 = time.time()
                 r = requests.post(ZAI_URL, headers={"Authorization": "Bearer " + ZAI_KEY},
-                                  json=payload, timeout=90)
+                                  json=payload, timeout=100)
                 dt = round(time.time() - t0, 1)
                 if r.status_code == 200:
                     c = (r.json()["choices"][0]["message"].get("content") or "").strip()
                     print("LLM", m, "200", dt, "s len", len(c), flush=True)
                     if c: return c
                     break
-                print("LLM FAIL", m, r.status_code, r.text[:150], flush=True)
+                print("LLM FAIL", m, r.status_code, r.text[:130], flush=True)
                 if r.status_code == 400 and "thinking" in payload:
                     payload.pop("thinking"); continue
                 if r.status_code in (429, 500, 502, 503):
-                    w = (12 if "1305" in r.text else 6) * (attempt + 1) + random.uniform(0, 4)
+                    w = (10 if "1305" in r.text else 6) * (attempt + 1) + random.uniform(0, 4)
                     print("LLM WAIT", m, int(w), flush=True); time.sleep(w); continue
                 break
             except Exception as e:
-                print("LLM EXC", m, repr(e)[:180], flush=True); time.sleep(4)
+                print("LLM EXC", m, repr(e)[:160], flush=True); time.sleep(4)
     return None
 
 def _close(frag):
@@ -219,7 +215,7 @@ def extract_json(raw):
                     try: return json.loads(raw[st:i+1])
                     except Exception: break
     frag = raw[st:]
-    for _ in range(4):
+    for _ in range(5):
         try: return json.loads(frag + _close(frag))
         except Exception:
             cut = max(frag.rfind(","), frag.rfind('"'))
@@ -238,15 +234,14 @@ def parse(raw):
             try: out.append(json.loads('"' + s + '"'))
             except Exception: out.append(s)
         if out: return {"mood_delta": 0, "messages": out, "facts": []}
-    print("PARSE FAIL:", raw[:180], flush=True)
+    print("PARSE FAIL:", raw[:160], flush=True)
     return None
 
 def new_day():
     dt = now(); wd = dt.weekday(); busy = []
     if wd < 5 and random.random() < 0.85:
         st = random.uniform(9.0, 10.5)
-        busy.append([round(st, 1), round(st + random.uniform(4.0, 6.0), 1),
-                     random.choice(COLLEGE)])
+        busy.append([round(st, 1), round(st + random.uniform(4.0, 6.0), 1), random.choice(COLLEGE)])
     elif wd == 5 and random.random() < 0.55:
         busy.append([10.0, 16.5, random.choice(WORK)])
     elif random.random() < 0.3:
@@ -274,8 +269,7 @@ def activity():
 
 def sense_step():
     t = time.time()
-    if t - S["sense"][0] > 10800 or not S["sense"][1]:
-        S["sense"] = [t, random.choice(SENSES)]
+    if t - S["sense"][0] > 10800 or not S["sense"][1]: S["sense"] = [t, random.choice(SENSES)]
 
 def activity_step():
     t = time.time()
@@ -284,8 +278,7 @@ def activity_step():
 
 def emotion_decay():
     if S["emotion"] in ("спокойствие", ""): return
-    if time.time() - S["emo_at"] > 9000 and S["resent"] < 30:
-        S["emotion"] = "спокойствие"
+    if time.time() - S["emo_at"] > 9000 and S["resent"] < 30: S["emotion"] = "спокойствие"
 
 def words(s): return set(re.findall(r"[а-яёa-z]{4,}", str(s).lower()))
 
@@ -311,21 +304,19 @@ def open_topic():
     t = time.time()
     for tp in S["topics"]:
         if not tp[2] and t - tp[0] > 54000:
-            tp[2] = 1
-            return tp[1]
+            tp[2] = 1; return tp[1]
     return None
 
 def add_memory(text):
     text = str(text)[:130]
-    if not text: return
-    if any(m[1] == text for m in S["memory"]): return
+    if not text or any(m[1] == text for m in S["memory"]): return
     S["memory"].append([now().strftime("%d.%m"), text])
     S["memory"] = S["memory"][-60:]
 
 def retrieve(q, k=6):
     Q = words(q); scored = []
     for i, m in enumerate(S["memory"]):
-        M = words(m[1]); ov = len(Q & M)
+        ov = len(Q & words(m[1]))
         scored.append((ov * 3 + (i / max(1, len(S["memory"]))) * 2, m))
     scored.sort(key=lambda x: -x[0])
     out = [m for sc, m in scored[:k] if sc > 0.5]
@@ -336,8 +327,7 @@ def retrieve(q, k=6):
 def untold_event():
     ensure_day()
     for ev in S["day"].get("small", []):
-        if not ev[1]:
-            ev[1] = 1; return ev[0]
+        if not ev[1]: ev[1] = 1; return ev[0]
     return None
 
 def band():
@@ -354,7 +344,6 @@ def pres_ru():
 def context(extra, q=""):
     dt = now(); act, _ = activity()
     days = ["понедельник","вторник","среда","четверг","пятница","суббота","воскресенье"]
-    gap = int((time.time() - S["last_user"]) / 60) if S["last_user"] else 9999
     ensure_day()
     lines = ["СЕЙЧАС: %s %s, %02d:%02d. Ты: %s. Присутствие: %s." % (days[dt.weekday()],
              dt.strftime("%d.%m"), dt.hour, dt.minute, act, pres_ru()),
@@ -362,23 +351,18 @@ def context(extra, q=""):
              "СОСТОЯНИЕ: тепло %.0f, обида %.0f, доверие %.0f. %s." %
              (S["warmth"], S["resent"], S["trust"], band()),
              "ЧУВСТВУЕШЬ (несёшь с прошлого раза): %s." % S["emotion"]]
-    if S["activity"][1] and act == "дома":
+    if S["activity"][1] and act in ("дома", "свободна"):
         lines.append("ЧЕМ ЗАНЯТА ПРЯМО СЕЙЧАС: %s." % S["activity"][1])
-    if S["sense"][1]:
-        lines.append("ЗАМЕЧАЕШЬ ВОКРУГ: %s." % S["sense"][1])
+    if S["sense"][1]: lines.append("ЗАМЕЧАЕШЬ ВОКРУГ: %s." % S["sense"][1])
     if S["recent"]:
         lines.append("ТЫ УЖЕ ГОВОРИЛА (НЕ ПОВТОРЯЙ): " + " | ".join(S["recent"][-5:]))
-    if S["grudges"]:
-        lines.append("ОБИДЫ: " + "; ".join(g[1] for g in S["grudges"][-3:]))
-    mem = retrieve(q or extra)
-    if mem:
-        lines.append("ПОМНИШЬ О НЁМ: " + "; ".join("%s %s" % (d, t) for d, t in mem))
+    if S["grudges"]: lines.append("ОБИДЫ: " + "; ".join(g[1] for g in S["grudges"][-3:]))
+    mem = retrieve(q) if q else S["memory"][-5:]
+    if mem: lines.append("ПОМНИШЬ О НЁМ: " + "; ".join("%s %s" % (d, t) for d, t in mem))
     if S["reflections"]:
         lines.append("ДНЕВНИК: " + " | ".join(r[1] for r in S["reflections"][-2:]))
-    if S["trust"] >= 15:
-        lines.append("РЯДОМ С НИМ: ты всё меньше боишься показаться глупой.")
-    if S["feed_notes"]:
-        lines.append("ИЗ ЛЕНТЫ: " + " | ".join(n[1] for n in S["feed_notes"][-2:]))
+    if S["trust"] >= 15: lines.append("РЯДОМ С НИМ: ты всё меньше боишься показаться глупой.")
+    if S["feed_notes"]: lines.append("ИЗ ЛЕНТЫ: " + " | ".join(n[1] for n in S["feed_notes"][-2:]))
     if S["hist"]:
         lines.append("ПЕРЕПИСКА (вы знакомы):")
         for who, txt in S["hist"][-10:]:
@@ -388,55 +372,49 @@ def context(extra, q=""):
     lines.append(extra)
     return "\n".join(lines)
 
-def trim():
-    S["hist"] = [[w, t[:200]] for w, t in S["hist"][-10:]]
-    S["facts"] = [f[:100] for f in S["facts"][-10:]]
-    S["memory"] = [[d, t[:130]] for d, t in S["memory"][-60:]]
-    S["grudges"] = [[d, t[:80], w] for d, t, w in S["grudges"][-6:]]
-    S["recent"] = [r[:180] for r in S["recent"][-10:]]
-
 def blob(o):
-    return base64.b64encode(zlib.compress(
-        json.dumps(o, ensure_ascii=False).encode(), 9)).decode()
+    return base64.b64encode(zlib.compress(json.dumps(o, ensure_ascii=False).encode(), 9)).decode()
 
 def save():
     global LAST_BLOB
     with LOCK:
-        trim()
+        S["hist"] = [[w, t[:200]] for w, t in S["hist"][-10:]]
+        S["facts"] = [f[:100] for f in S["facts"][-10:]]
+        S["memory"] = [[d, t[:130]] for d, t in S["memory"][-60:]]
+        S["grudges"] = [[d, t[:80], w] for d, t, w in S["grudges"][-6:]]
+        S["recent"] = [r[:180] for r in S["recent"][-10:]]
+        S["events"] = S["events"][-8:]
         try:
             with open(STATE_FILE, "w", encoding="utf-8") as f:
                 json.dump(S, f, ensure_ascii=False)
         except Exception: pass
         if not S["mem_chat"]: return
-        for _ in range(3):
+        b1 = b2 = ""
+        for _ in range(8):
             p2 = {"hist": S["hist"], "topics": S["topics"], "mem": blob(S["memory"])}
             b2 = "MIYA2:" + blob(p2)
             p1 = {k: v for k, v in S.items() if k not in ("hist", "memory", "topics")}
             b1 = "MIYA1:" + blob(p1)
             if len(b1) <= 3900 and len(b2) <= 3900: break
-            S["hist"] = S["hist"][-6:]; S["memory"] = S["memory"][-35:]
-            S["recent"] = S["recent"][-5:]; S["seen"] = S["seen"][-50:]
-            S["facts"] = S["facts"][-6:]
+            S["hist"] = S["hist"][-5:]; S["memory"] = S["memory"][-25:]
+            S["recent"] = S["recent"][-4:]; S["seen"] = S["seen"][-40:]
+            S["facts"] = S["facts"][-5:]; S["events"] = S["events"][-3:]
+            S["deleted"] = S["deleted"][-8:]; S["reflections"] = S["reflections"][-2:]
         if b1 + b2 == LAST_BLOB: return
-        ok2 = None
-        if S["mem_msg2"]:
-            ok2 = tg("editMessageText", chat_id=S["mem_chat"],
-                     message_id=S["mem_msg2"], text=b2)
-        if ok2 is None:
-            m2 = tg("sendMessage", chat_id=S["mem_chat"], text=b2, disable_notification=True)
-            if m2: S["mem_msg2"] = m2["message_id"]
-        ok = None
-        if S["mem_msg"]:
-            ok = tg("editMessageText", chat_id=S["mem_chat"],
-                    message_id=S["mem_msg"], text=b1)
-        if ok is None and S["mem_msg2"]:
-            m = tg("sendMessage", chat_id=S["mem_chat"], text=b1,
-                   reply_to_message_id=S["mem_msg2"], disable_notification=True)
-            if m:
-                S["mem_msg"] = m["message_id"]
-                tg("pinChatMessage", chat_id=S["mem_chat"],
-                   message_id=S["mem_msg"], disable_notification=True)
-        LAST_BLOB = b1 + b2
+        chat = S["mem_chat"]; m1 = S["mem_msg"]; m2 = S["mem_msg2"]
+    ok2 = tg("editMessageText", chat_id=chat, message_id=m2, text=b2) if m2 else None
+    if ok2 is None:
+        r2 = tg("sendMessage", chat_id=chat, text=b2, disable_notification=True)
+        m2 = r2["message_id"] if r2 else m2
+    ok1 = tg("editMessageText", chat_id=chat, message_id=m1, text=b1) if m1 else None
+    if ok1 is None and m2:
+        r1 = tg("sendMessage", chat_id=chat, text=b1, reply_to_message_id=m2,
+                disable_notification=True)
+        if r1:
+            m1 = r1["message_id"]
+            tg("pinChatMessage", chat_id=chat, message_id=m1, disable_notification=True)
+    with LOCK:
+        S["mem_msg"] = m1; S["mem_msg2"] = m2; LAST_BLOB = b1 + b2
 
 def load():
     global S
@@ -449,23 +427,22 @@ def load():
         pm = ch.get("pinned_message") if ch else None
         if pm and pm.get("text", "").startswith("MIYA1:"):
             try:
-                data = json.loads(zlib.decompress(base64.b64decode(
-                    pm["text"][6:])).decode())
+                data = json.loads(zlib.decompress(base64.b64decode(pm["text"][6:])).decode())
                 data["mem_chat"] = int(MEM_ENV); data["mem_msg"] = pm["message_id"]
                 rep = pm.get("reply_to_message") or {}
                 if rep.get("text", "").startswith("MIYA2:"):
-                    p2 = json.loads(zlib.decompress(base64.b64decode(
-                        rep["text"][6:])).decode())
+                    p2 = json.loads(zlib.decompress(base64.b64decode(rep["text"][6:])).decode())
                     data["mem_msg2"] = rep.get("message_id")
-            except Exception: data = None
+            except Exception as e:
+                print("LOAD FAIL", repr(e)[:120], flush=True); data = None
+        else:
+            print("LOAD: канал памяти пуст или недоступен", flush=True)
     if isinstance(data, dict):
         st = fresh_state(); st.update(data); S = st
         if p2:
-            S["hist"] = p2.get("hist", S["hist"])
-            S["topics"] = p2.get("topics", [])
+            S["hist"] = p2.get("hist", S["hist"]); S["topics"] = p2.get("topics", [])
             try:
-                S["memory"] = json.loads(zlib.decompress(base64.b64decode(
-                    p2["mem"])).decode())
+                S["memory"] = json.loads(zlib.decompress(base64.b64decode(p2["mem"])).decode())
             except Exception: pass
 
 def typing_loop(chat, stop):
@@ -474,20 +451,23 @@ def typing_loop(chat, stop):
         stop.wait(4.0)
 
 def typo(s):
-    ws = s.split()
-    idx = [i for i, w in enumerate(ws) if len(w) > 4]
+    ws = s.split(); idx = [i for i, w in enumerate(ws) if len(w) > 4]
     if not idx: return s
     i = random.choice(idx); w = ws[i]; k = random.randint(1, len(w) - 2)
     ws[i] = w[:k] + w[k+1] + w[k] + w[k+2:]
     return " ".join(ws)
 
-def send_parts(chat, parts):
-    sent = []
+def send_parts(chat, parts, hesitate=True):
+    sent = []; first = True
     for p in list(parts)[:4]:
         if ABORT: break
         p = str(p).strip()[:600]
         if not p: continue
         tg("sendChatAction", chat_id=chat, action="typing")
+        if first and hesitate and random.random() < 0.3:
+            time.sleep(random.uniform(3, 7))
+            tg("sendChatAction", chat_id=chat, action="typing")
+        first = False
         time.sleep(min(4.5, 0.7 + len(p) * 0.018 + random.uniform(0.3, 1.0)))
         shown = p; fix = None
         if len(p) > 25 and random.random() < 0.12:
@@ -513,19 +493,15 @@ def process_edits():
 
 def apply_mood(delta, user_text, facts, emotion=None, forgive=False):
     delta = max(-25, min(10, int(delta or 0)))
-    if emotion:
-        S["emotion"] = str(emotion)[:40]; S["emo_at"] = time.time()
+    if emotion: S["emotion"] = str(emotion)[:40]; S["emo_at"] = time.time()
     S["warmth"] = max(0, min(100, S["warmth"] + delta * 0.6))
     if forgive and S["resent"] > 5:
         if S["grudges"]:
             g = S["grudges"].pop(); S["resent"] = max(0, S["resent"] - g[2] * 1.2)
-        else:
-            S["resent"] = max(0, S["resent"] * 0.5)
-        S["warmth"] = min(100, S["warmth"] + 4)
-        S["trust"] = min(100, S["trust"] + 0.5)
+        else: S["resent"] = max(0, S["resent"] * 0.5)
+        S["warmth"] = min(100, S["warmth"] + 4); S["trust"] = min(100, S["trust"] + 0.5)
         S["emotion"] = "оттаиваю, простила"; S["emo_at"] = time.time()
-    if delta <= -8:
-        S["grudges"].append([now().strftime("%d.%m"), user_text[:80], -delta])
+    if delta <= -8: S["grudges"].append([now().strftime("%d.%m"), user_text[:80], -delta])
     if delta < 0:
         S["resent"] = max(0, min(85, S["resent"] - delta * 1.2))
         S["trust"] = max(0, S["trust"] - 0.03)
@@ -539,8 +515,7 @@ def apply_mood(delta, user_text, facts, emotion=None, forgive=False):
     return delta
 
 def clean(s):
-    s = re.sub(r"<[^>]+>", " ", s)
-    return re.sub(r"\s+", " ", html.unescape(s)).strip()
+    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", s))).strip()
 
 def fetch_rss(url):
     r = requests.get(url, timeout=20, headers=UA); items = []
@@ -578,7 +553,7 @@ def find_photo(q):
                 u = it.get("url") or ""
                 if it.get("source") == "wikimedia": continue
                 if u.lower().endswith((".jpg", ".jpeg", ".png", ".webp")): urls.append(u)
-    except Exception as e: print("OV FAIL", repr(e)[:110], flush=True)
+    except Exception as e: print("OV FAIL", repr(e)[:100], flush=True)
     if not urls:
         try:
             r = requests.get("https://wallhaven.cc/api/v1/search",
@@ -586,14 +561,13 @@ def find_photo(q):
                              headers=UA, timeout=20)
             if r.status_code == 200:
                 urls = [d.get("path") for d in r.json().get("data", []) if d.get("path")]
-        except Exception as e: print("WH FAIL", repr(e)[:110], flush=True)
+        except Exception as e: print("WH FAIL", repr(e)[:100], flush=True)
     random.shuffle(urls)
     for u in urls[:4]:
         try:
             rr = requests.get(u, headers=UA, timeout=25)
             if rr.status_code == 200 and rr.headers.get("Content-Type", "").startswith("image") \
-               and 10000 < len(rr.content) < 9000000:
-                return rr.content
+               and 10000 < len(rr.content) < 9000000: return rr.content
         except Exception: continue
     return None
 
@@ -604,7 +578,7 @@ def send_photo(chat, data):
         j = r.json()
         if j.get("ok"): return j["result"]["message_id"]
         print("PHOTO FAIL", j.get("description"), flush=True)
-    except Exception as e: print("PHOTO EXC", repr(e)[:140], flush=True)
+    except Exception as e: print("PHOTO EXC", repr(e)[:130], flush=True)
     return None
 
 def photo_day_reset():
@@ -663,19 +637,47 @@ def maybe_impulse(j, chat):
     t = time.time()
     if t - S["last_impulse"] < 7200: return
     hurt = S["resent"] >= 55; soft = S["warmth"] >= 78
-    if not (hurt or soft): return
-    if random.random() > 0.85: return
+    if not (hurt or soft) or random.random() > 0.85: return
     imp = str(imp).strip()[:300]
     if not imp: return
     tg("sendChatAction", chat_id=chat, action="typing")
     time.sleep(random.uniform(1.5, 3.0))
     m = tg("sendMessage", chat_id=chat, text=imp)
     if m:
-        S["last_impulse"] = t
-        S["hist"].append(["b", imp])
+        S["last_impulse"] = t; S["hist"].append(["b", imp])
         S["del_queue"].append({"due": t + random.uniform(20, 90), "chat": chat,
                                "id": m["message_id"], "text": imp,
                                "kind": "hurt" if hurt else "soft"})
+
+def queue_event(kind, payload, delay):
+    S["events"].append({"due": time.time() + delay, "kind": kind, "payload": payload[:200]})
+    S["events"] = S["events"][-8:]
+
+def run_event(ev):
+    chat = S["owner"]
+    if not chat: return
+    act, mode = activity()
+    if mode == "sleep": return
+    kind = ev["kind"]; pl = ev.get("payload", "")
+    if kind == "after":
+        task = ("Ты только что ответила ему, и через минуту пришла ещё одна мысль по теме. "
+                "Допиши коротко, как «и ещё…», «а, кстати…». Одно сообщение, не повторяй. JSON.")
+    elif kind == "back":
+        task = ("Ты отвлекалась и только вернулась к телефону. Он писал тебе пока тебя не "
+                "было: «%s». Ответь на это сейчас естественно, можно начать с «всё, я тут». "
+                "1-2 сообщения. JSON." % pl)
+    elif kind == "echo":
+        task = ("Прошло время, но ты всё думаешь о том, что он сказал: «%s». Напиши ему об "
+                "этом сама, честно, как человека, которого это не отпускает. 1-2 сообщения. JSON." % pl)
+    else: return
+    j = parse(llm(PERSONA, context("ЗАДАЧА: " + task, pl)))
+    parts = (j or {}).get("messages") or []
+    if not parts or is_repeat(" ".join(parts)): return
+    S["hist"].append(["b", " / ".join(parts)])
+    send_parts(chat, parts, hesitate=False); remember_said(parts)
+    if kind == "after": S["last_after"] = time.time()
+    if kind == "echo": S["last_echo"] = time.time()
+    save()
 
 def monitor():
     t = time.time()
@@ -687,11 +689,10 @@ def monitor():
     fresh = [i for i in items if hitem(i) not in S["seen"]]
     if not fresh: return
     sample = random.sample(fresh, min(5, len(fresh)))
-    raw = llm(PERSONA, "Ты листаешь ленту (%s). Посты:\n%s\n\nВыбери ОДИН, который зацепил "
+    j = parse(llm(PERSONA, "Ты листаешь ленту (%s). Посты:\n%s\n\nВыбери ОДИН, который зацепил "
               "(или ничего). JSON: {\"interest\": 0-10, \"note\": \"своими словами\", "
-              "\"share\": true/false}." % (src, "\n".join("- " + i for i in sample)))
+              "\"share\": true/false}." % (src, "\n".join("- " + i for i in sample))))
     mark_seen(sample)
-    j = parse(raw)
     if not j: return
     note = str(j.get("note") or "")[:150]
     if note and int(j.get("interest") or 0) >= 4:
@@ -701,8 +702,8 @@ def monitor():
     if S["feed_shared"] >= 2 or t - S["last_init"] < 10800: return
     if t - S["last_user"] < 1800 or S["resent"] > 50 or mode == "busy": return
     if random.random() > 0.6: return
-    j2 = parse(llm(PERSONA, context("ЗАДАЧА: нашла в ленте: «%s». Поделись первой: "
-               "мнение, может вопрос. 1-2 сообщения. JSON." % note, note)))
+    j2 = parse(llm(PERSONA, context("ЗАДАЧА: нашла в ленте: «%s». Поделись первой: мнение, "
+               "может вопрос. 1-2 сообщения. JSON." % note, note)))
     parts = (j2 or {}).get("messages") or []
     if not parts or is_repeat(" ".join(parts)): return
     S["hist"].append(["b", " / ".join(parts)])
@@ -715,47 +716,62 @@ def answer(text, recv, attempt=1):
     threading.Thread(target=typing_loop, args=(chat, stop), daemon=True).start()
     try:
         gap = int((time.time() - recv) / 60)
-        act, mode = activity()
+        act, mode = activity(); h = now().hour
         extra = ("ЗАДАЧА: он написал %d мин назад, ты только увидела (была занята: %s). "
                  "Ответь как Мия. JSON." % (gap, act)) if gap > 15 else \
-                "ЗАДАЧА: ответь как Мия на ВСЕ его сообщения сразу. JSON."
+                "ЗАДАЧА: ответь как Мия на ВСЕ его сообщения сразу, по порядку. JSON."
         if mode == "night": extra += " Ты сонная, но разговорчивая."
         if mode == "sleep": extra += " Он разбудил тебя ночью. Ты сонная, чуть ворчливая."
+        if 2 <= h < 5: extra += " Он пишет в %d утра — ты удивлена, что он не спит, спроси об этом." % h
+        if S["day"].get("mood") == "раздражённое": extra += " Ты сегодня раздражённая, отвечай короче."
         raw = llm(PERSONA, context(extra + "\n\nОН (все сообщения подряд):\n" + text, text))
         if ABORT: return
         j = parse(raw)
         if j and j.get("messages") and is_repeat(" ".join(j["messages"])):
             print("REPEAT regen", flush=True)
             j2 = parse(llm(PERSONA, context(extra + "\n\nОН:\n" + text +
-                       "\n\nВАЖНО: прошлый вариант повторял уже сказанное. Скажи СОВСЕМ "
-                       "ДРУГОЕ. JSON.", text)))
+                       "\n\nВАЖНО: прошлый вариант повторял уже сказанное. Скажи СОВСЕМ ДРУГОЕ. JSON.", text)))
             if j2 and j2.get("messages"): j = j2
         if ABORT: return
         if not j or not j.get("messages"):
             stop.set()
             if attempt < 3:
                 wait = 180 + attempt * 120
-                print("REQUEUE attempt", attempt, "wait", wait, flush=True)
-                S["pending"].append({"due": time.time() + wait, "recv": recv,
-                                     "text": text, "kind": "retry",
-                                     "attempt": attempt + 1})
+                print("REQUEUE", attempt, "wait", wait, flush=True)
+                S["pending"].append({"due": time.time() + wait, "recv": recv, "text": text,
+                                     "kind": "retry", "attempt": attempt + 1})
             else:
                 tg("sendMessage", chat_id=chat,
-                   text="блин, у меня связь сегодня как через валенок... сообщение "
-                        "дошло? напиши ещё раз, а")
+                   text="блин, у меня связь сегодня как через валенок... напиши ещё раз, а")
             return
         stop.set()
-        apply_mood(j.get("mood_delta", 0), text, j.get("facts"),
-                   j.get("emotion"), j.get("forgive"))
-        parts = j["messages"]
-        S["hist"].append(["u", text.replace("\n", " / ")[:200]])
-        S["hist"].append(["b", " / ".join(parts)])
+        if mode == "free" and not ABORT and time.time() - S["last_interrupt"] > 14400 \
+           and random.random() < 0.07:
+            S["last_interrupt"] = time.time()
+            tg("sendMessage", chat_id=chat, text=random.choice(INTERRUPTS))
+            queue_event("back", text, random.uniform(120, 360))
+            save(); return
+        with LOCK:
+            if ABORT: return
+            d = apply_mood(j.get("mood_delta", 0), text, j.get("facts"),
+                           j.get("emotion"), j.get("forgive"))
+            parts = list(j["messages"])
+            if len(parts) >= 2 and random.random() < 0.13:
+                parts = parts[:-1] + [random.choice(SELF_STOP)]
+            S["hist"].append(["u", text.replace("\n", " / ")[:200]])
+            S["hist"].append(["b", " / ".join(parts)])
         sent = send_parts(chat, parts); remember_said(parts)
         asked = bool(re.search(r"фот|скинь|покажи|картинк|снимок", text, re.I))
         maybe_photo(j, chat, asked)
         maybe_impulse(j, chat)
         if sent: S["last_sent"] = sent[-3:]
+        t = time.time()
+        if t - S["last_after"] > 1800 and random.random() < 0.25:
+            queue_event("after", text, random.uniform(30, 120))
+        if t - S["last_echo"] > 21600 and (d <= -12 or (d >= 8 and S["warmth"] >= 70)):
+            queue_event("echo", text, random.uniform(2400, 5400))
         save()
+        threading.current_thread()._done = True
     finally:
         stop.set()
 
@@ -776,8 +792,7 @@ def reflect():
     note = (j or {}).get("note")
     if note:
         S["reflections"].append([now().strftime("%d.%m"), str(note)[:200]])
-        S["reflections"] = S["reflections"][-3:]
-        S["last_reflect"] = t
+        S["reflections"] = S["reflections"][-3:]; S["last_reflect"] = t
         add_memory("мой вывод о нас: " + str(note)[:110])
         print("REFLECT:", str(note)[:70], flush=True)
 
@@ -785,14 +800,14 @@ def init_prompt():
     tp = open_topic()
     if tp and random.random() < 0.5:
         S["last_init_kind"] = "followup"
-        return ("Ты раньше спросила его: «%s». Он не ответил по сути. Спроси сейчас, "
-                "как оно — небрежно, будто вспомнила. Не повторяй вопрос дословно." % tp)
+        return ("Ты раньше спросила его: «%s». Он не ответил по сути. Спроси сейчас, как оно — "
+                "небрежно, будто вспомнила. Не дословно." % tp)
     kinds = [k for k in INIT_KINDS if k != S["last_init_kind"]]
     kind = random.choice(kinds); S["last_init_kind"] = kind
     return {
       "thought": "Напиши первой случайную мысль вслух — о чём угодно отвлечённом. Не про усталость.",
       "about_him": "Напиши первой вопрос о НЁМ — его жизнь, вкусы, день. Тебе правда интересно.",
-      "memory": "Напиши первой, вспоминая что-то из записей о нём. Покажи, что помнишь деталь.",
+      "memory": "Напиши первой, вспоминая деталь из записей о нём. Покажи, что помнишь.",
       "sense": "Напиши первой про мелочь, которую заметила вокруг прямо сейчас. Естественно.",
       "joke": "Напиши первой шутку, тупой мем словами или дурацкое наблюдение. Можно несмешно.",
       "track": "Напиши первой про песню, которая застряла в голове. Своими словами, без ссылок.",
@@ -805,8 +820,7 @@ def tick():
     S["resent"] = max(0, S["resent"] - (0.8 + S["trust"] * 0.02))
     S["warmth"] += (60 - S["warmth"]) * 0.01
     d = now().strftime("%Y-%m-%d")
-    if S["init_day"] != d:
-        S["init_day"] = d; S["init_today"] = 0; S["feed_shared"] = 0
+    if S["init_day"] != d: S["init_day"] = d; S["init_today"] = 0; S["feed_shared"] = 0
     photo_day_reset()
     if not S["owner"]: return
     t = time.time(); act, mode = activity()
@@ -818,6 +832,13 @@ def tick():
     rec = S["resent"] > 50 and hours > 20
     if S["resent"] > 50 and not rec: return
     if random.random() > (0.35 if rec else (0.3 if S["warmth"] >= 55 else 0.1)): return
+    if random.random() < 0.05:
+        msg = random.choice(["а, забыла что хотела сказать. ладно, потом",
+                             "щас вспомню... не, забыла. бесит",
+                             "хотела что-то написать и мысль ушла. ну и ладно"])
+        tg("sendMessage", chat_id=S["owner"], text=msg)
+        S["hist"].append(["b", msg]); remember_said([msg])
+        S["init_today"] += 1; S["last_init"] = t; return
     task = ("Вы в ссоре, он молчит %d часов. Скучаешь, но гордая. Напиши первой НЕ извиняясь: "
             "мем словами или «ты ел?»." % int(hours)) if rec else init_prompt()
     j = parse(llm(PERSONA, context("ЗАДАЧА: %s 1-2 сообщения, без приветствия. JSON." % task)))
@@ -827,8 +848,7 @@ def tick():
         print("INIT repeat skipped", flush=True); return
     S["hist"].append(["b", " / ".join(parts)])
     send_parts(S["owner"], parts); remember_said(parts)
-    maybe_photo(j, S["owner"], False, True)
-    maybe_impulse(j, S["owner"])
+    maybe_photo(j, S["owner"], False, True); maybe_impulse(j, S["owner"])
     S["init_today"] += 1; S["last_init"] = t
 
 def ping(chat, model=None):
@@ -838,28 +858,29 @@ def ping(chat, model=None):
         r = requests.post(ZAI_URL, headers={"Authorization": "Bearer " + ZAI_KEY},
                           json={"model": model or MODEL, "max_tokens": 800,
                                 "thinking": {"type": "disabled"},
-                                "messages": [{"role": "user",
-                                              "content": "ответь одним словом: мяу"}]}, timeout=90)
+                                "messages": [{"role": "user", "content": "ответь одним словом: мяу"}]},
+                          timeout=100)
         dt = round(time.time() - t0, 1)
         if r.status_code == 200:
             c = (r.json()["choices"][0]["message"].get("content") or "").strip()
             tg("sendMessage", chat_id=chat, text="[система] OK %ss | %s | «%s»"
                % (dt, model or MODEL, c[:80] or "ПУСТО"))
         else:
-            tg("sendMessage", chat_id=chat, text="[система] FAIL %s %s"
-               % (r.status_code, r.text[:250]))
+            tg("sendMessage", chat_id=chat, text="[система] FAIL %s %s" % (r.status_code, r.text[:250]))
     except Exception as e:
         tg("sendMessage", chat_id=chat, text="[система] EXC " + repr(e)[:250])
 
 def do_reset(chat):
     global LAST_BLOB
-    keep = {"owner": S["owner"], "mem_chat": S["mem_chat"], "mem_msg": S["mem_msg"],
-            "mem_msg2": S["mem_msg2"], "offset": S["offset"]}
-    S.clear(); S.update(fresh_state()); S.update(keep)
-    S["presence"] = "online"; S["pres_until"] = 0.0
-    ensure_day()
-    S["pending"] = [{"due": time.time() + 65, "kind": "intro"}]
-    LAST_BLOB = ""; save()
+    with LOCK:
+        keep = {"owner": S["owner"], "mem_chat": S["mem_chat"], "mem_msg": S["mem_msg"],
+                "mem_msg2": S["mem_msg2"], "offset": S["offset"]}
+        S.clear(); S.update(fresh_state()); S.update(keep)
+        S["presence"] = "online"; S["pres_until"] = 0.0
+        ensure_day()
+        S["pending"] = [{"due": time.time() + 65, "kind": "intro"}]
+        LAST_BLOB = ""
+    save()
     tg("sendMessage", chat_id=chat,
        text="[система] память стёрта. ~60 секунд очисти историю чата. "
             "через минуту она напишет первой, как будто вы только познакомились.")
@@ -882,8 +903,7 @@ def handle(u):
     global ABORT, BATCH_DUE, LAST_INBOX
     if "channel_post" in u:
         ch = u["channel_post"]["chat"]
-        if ch.get("type") == "channel" and not S["mem_chat"]:
-            S["mem_chat"] = ch["id"]; save()
+        if ch.get("type") == "channel" and not S["mem_chat"]: S["mem_chat"] = ch["id"]; save()
         return
     m = u.get("message")
     if not m or m.get("chat", {}).get("type") != "private": return
@@ -902,8 +922,7 @@ def handle(u):
     if text.startswith("/model"):
         arg = text[6:].strip()
         if arg: threading.Thread(target=ping, args=(chat, arg), daemon=True).start()
-        else: tg("sendMessage", chat_id=chat,
-                 text="[система] /model имя — замер скорости. сейчас: " + MODEL)
+        else: tg("sendMessage", chat_id=chat, text="[система] /model имя. сейчас: " + MODEL)
         return
     if text.startswith("/reset"):
         if text.strip().lower() in ("/reset yes", "/reset confirm"): do_reset(chat)
@@ -916,8 +935,7 @@ def handle(u):
     if text.startswith("/memory"):
         body = "\n".join("%s — %s" % (d, t) for d, t in S["memory"][-12:]) \
                if S["memory"] else "пока ничего не помнит"
-        tg("sendMessage", chat_id=chat,
-           text="[система] её память о тебе (%d записей):\n%s" % (len(S["memory"]), body)); return
+        tg("sendMessage", chat_id=chat, text="[система] память (%d):\n%s" % (len(S["memory"]), body)); return
     if text.startswith("/day"):
         ensure_day(); b = S["day"].get("busy", []); sm = S["day"].get("small", [])
         tg("sendMessage", chat_id=chat, text="[система] день: %s | подъём %.1f | отбой %.1f\n"
@@ -932,16 +950,15 @@ def handle(u):
     if text.startswith("/stats"):
         left = max(0, int((S["pres_until"] - time.time()) / 60)); ensure_day()
         tg("sendMessage", chat_id=chat, text="[система] тепло %.0f | обида %.0f | доверие %.0f | "
-           "чувствует: %s | день: %s | обид %d | память %d | тем %d | %s (%d мин) | "
-           "фото %d | удалено %d | график %s" % (S["warmth"], S["resent"], S["trust"],
-           S["emotion"], S["day"].get("mood"), len(S["grudges"]), len(S["memory"]),
-           len(S["topics"]), pres_ru(), left, S["photos_today"], len(S["deleted"]),
+           "чувствует: %s | день: %s | обид %d | память %d | тем %d | событий %d | %s (%d мин) | "
+           "фото %d | удалено %d | график %s" % (S["warmth"], S["resent"], S["trust"], S["emotion"],
+           S["day"].get("mood"), len(S["grudges"]), len(S["memory"]), len(S["topics"]),
+           len(S["events"]), pres_ru(), left, S["photos_today"], len(S["deleted"]),
            "вкл" if SCHEDULE else "выкл")); return
     if text.startswith("/feed"):
         arg = text[5:].strip().replace("https://t.me/s/", "https://t.me/")
         if ("t.me/" in arg or arg.startswith("http")) and arg not in S["sources"]:
-            if len(S["sources"]) >= 8:
-                tg("sendMessage", chat_id=chat, text="[система] максимум 8")
+            if len(S["sources"]) >= 8: tg("sendMessage", chat_id=chat, text="[система] максимум 8")
             else:
                 S["sources"].append(arg); save()
                 tg("sendMessage", chat_id=chat, text="[система] добавила: " + arg)
@@ -952,8 +969,11 @@ def handle(u):
     if text.startswith("/"):
         tg("sendMessage", chat_id=chat, text="[система] не знаю такой. /help"); return
     act, mode = activity(); t = time.time()
-    S["pending"] = [p for p in S["pending"] if p.get("kind") != "retry"]
     with LOCK:
+        retries = [p for p in S["pending"] if p.get("kind") == "retry"]
+        S["pending"] = [p for p in S["pending"] if p.get("kind") != "retry"]
+        for p in retries:
+            INBOX.insert(0, {"text": p["text"], "recv": p["recv"]})
         first = not INBOX
         INBOX.append({"text": text, "recv": t}); LAST_INBOX = t
         if first: BATCH_DUE = compute_due(mode, t)
@@ -1000,7 +1020,7 @@ def main():
         {"command": "ping", "description": "проверка мозга"},
         {"command": "reset", "description": "сброс памяти"}])
     threading.Thread(target=poller, daemon=True).start()
-    print("Мия v5.8 запущена. память:", len(S["memory"]), flush=True)
+    print("Мия v5.9 final запущена. память:", len(S["memory"]), "| мозг:", MODEL, flush=True)
     last_tick = 0
     while True:
         try:
@@ -1009,16 +1029,22 @@ def main():
             process_edits()
             t = time.time()
             if WORKER is not None and not WORKER.is_alive():
+                old = getattr(WORKER, "_batch", None)
+                done = getattr(WORKER, "_done", False)
                 WORKER = None
                 if ABORT:
                     ABORT = False
-                    if INBOX: BATCH_DUE = t + 2.0
+                    if not done:
+                        with LOCK:
+                            if old: INBOX[:0] = old
+                        if INBOX: BATCH_DUE = t + 2.0
             if WORKER is None and INBOX and t >= BATCH_DUE and t - LAST_INBOX >= DEBOUNCE:
                 with LOCK:
                     batch = INBOX[:]; INBOX.clear()
                 text = "\n".join(m["text"] for m in batch); recv = batch[0]["recv"]
                 ABORT = False
                 WORKER = threading.Thread(target=answer, args=(text, recv, 1), daemon=True)
+                WORKER._batch = batch
                 WORKER.start()
             due = [p for p in S["pending"] if p["due"] <= t]
             for p in due:
@@ -1027,12 +1053,21 @@ def main():
                     threading.Thread(target=do_intro, daemon=True).start()
                 elif p.get("kind") == "retry":
                     if WORKER is None:
+                        ABORT = False
                         WORKER = threading.Thread(target=answer,
                             args=(p["text"], p["recv"], p.get("attempt", 1)), daemon=True)
+                        WORKER._batch = [{"text": p["text"], "recv": p["recv"]}]
                         WORKER.start()
                     else:
                         p["due"] = t + 60; S["pending"].append(p)
                 save()
+            ev_due = [e for e in S["events"] if e["due"] <= t]
+            for e in ev_due:
+                S["events"].remove(e)
+                if WORKER is None:
+                    threading.Thread(target=run_event, args=(e,), daemon=True).start()
+                else:
+                    e["due"] = t + 90; S["events"].append(e)
             if WORKER is None and t - last_tick > 600:
                 tick(); monitor(); save(); last_tick = t
             time.sleep(1)
